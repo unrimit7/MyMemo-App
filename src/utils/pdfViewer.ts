@@ -46,6 +46,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 // Vite URL import for pdf.worker
 import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.mjs?url';
+import { isIdbBlobRef, resolveBytesFromDataOrUrl } from './attachmentStorage';
 
 if (typeof window !== 'undefined' && 'GlobalWorkerOptions' in pdfjsLib) {
   pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker;
@@ -171,7 +172,13 @@ export async function loadPdfDocument(
   };
 
   let loadingTask;
-  if (dataOrUrl.startsWith('data:')) {
+  if (isIdbBlobRef(dataOrUrl)) {
+    const bytes = await resolveBytesFromDataOrUrl(dataOrUrl);
+    loadingTask = pdfjsLib.getDocument({
+      data: bytes,
+      ...commonParams,
+    });
+  } else if (dataOrUrl.startsWith('data:')) {
     const commaIdx = dataOrUrl.indexOf(',');
     const base64 = commaIdx !== -1 ? dataOrUrl.slice(commaIdx + 1) : dataOrUrl;
     const binary = atob(base64);

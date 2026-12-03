@@ -25,6 +25,11 @@ import { CalendarView } from './components/CalendarView';
 import { QuickSwitcherModal } from './components/QuickSwitcherModal';
 import { FloatingNoteWindow } from './components/FloatingNoteWindow';
 import { processFileForNote } from './utils/file';
+import {
+  LARGE_ATTACHMENT_THRESHOLD_BYTES,
+  saveUpdatedAttachmentRecord,
+  isIdbBlobRef,
+} from './utils/attachmentStorage';
 import { getFolderHierarchyPath, updateTitleWithFolderPath, stripFolderPrefixFromTitle } from './utils/folderPath';
 import { Calendar as CalendarIcon, X, FolderTree } from 'lucide-react';
 import { crossTabSync } from './services/crossTabSync';
@@ -1654,15 +1659,32 @@ export function App() {
       await saveProject(bp);
     }
 
-    // 메모 복원
+    // 메모 복원 (10MB 초과 대용량 첨부는 자동으로 IndexedDB Blob 스토어로 분리 저장)
     for (const bn of backup.notes) {
-      const existingIdx = finalNotes.findIndex((n) => n.id === bn.id);
-      if (existingIdx !== -1) {
-        finalNotes[existingIdx] = bn;
-      } else {
-        finalNotes.push(bn);
+      let restoredNote = bn;
+      if (bn.attachments && Object.keys(bn.attachments).length > 0 && typeof indexedDB !== 'undefined') {
+        const migratedAtts: Record<string, any> = {};
+        let changed = false;
+        for (const [attId, att] of Object.entries(bn.attachments)) {
+          if (att?.data && !isIdbBlobRef(att.data) && att.data.startsWith('data:') && att.data.length > LARGE_ATTACHMENT_THRESHOLD_BYTES * 1.33) {
+            migratedAtts[attId] = await saveUpdatedAttachmentRecord(att, attId, att.data);
+            changed = true;
+          } else {
+            migratedAtts[attId] = att;
+          }
+        }
+        if (changed) {
+          restoredNote = { ...bn, attachments: migratedAtts };
+        }
       }
-      await saveNote(bn);
+
+      const existingIdx = finalNotes.findIndex((n) => n.id === restoredNote.id);
+      if (existingIdx !== -1) {
+        finalNotes[existingIdx] = restoredNote;
+      } else {
+        finalNotes.push(restoredNote);
+      }
+      await saveNote(restoredNote);
     }
 
     setProjects(finalProjects);

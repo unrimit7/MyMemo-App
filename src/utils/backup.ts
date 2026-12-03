@@ -1,4 +1,5 @@
-import type { Note, Project } from '../types';
+import type { AttachmentItem, Note, Project } from '../types';
+import { isIdbBlobRef, resolveAttachmentDataUrl } from './attachmentStorage';
 
 export interface MyMemoBackupData {
   version: number;
@@ -73,6 +74,95 @@ export function exportBackupData(
     blob,
     sizeKb,
     attachmentsCount: backupData.stats.attachmentsCount,
+  };
+}
+
+/**
+ * 대용량 IndexedDB Blob 첨부파일까지 안전하게 포함하여 JSON 백업 Blob을 생성합니다.
+ * 단일 문자열 길이 한도(512MB)를 피하기 위해 메모 단위로 JSON 청크를 나누어 Blob으로 결합합니다.
+ */
+export async function exportBackupDataAsync(
+  projects: Project[],
+  notes: Note[],
+  includeAttachments: boolean = true
+): Promise<{
+  filename: string;
+  blob: Blob;
+  sizeKb: number;
+  attachmentsCount: number;
+  skippedLargeCount: number;
+}> {
+  let totalAttachmentsCount = 0;
+  let skippedLargeCount = 0;
+  const noteJsonChunks: string[] = [];
+
+  for (let i = 0; i < notes.length; i++) {
+    const note = notes[i];
+    let processedNote: Note = note;
+
+    if (note.attachments && Object.keys(note.attachments).length > 0) {
+      totalAttachmentsCount += Object.keys(note.attachments).length;
+      if (!includeAttachments) {
+        processedNote = { ...note, attachments: {} };
+      } else {
+        const resolvedAtts: Record<string, AttachmentItem> = {};
+        for (const [id, att] of Object.entries(note.attachments)) {
+          if (isIdbBlobRef(att?.data)) {
+            // 단일 파일 350MB 초과는 Base64 문자열 생성 시 512MB JS 문자열 한도에 걸릴 수 있어 건너뜀
+            if ((att.size || 0) > 350 * 1024 * 1024) {
+              resolvedAtts[id] = att;
+              skippedLargeCount++;
+            } else {
+              try {
+                const dataUrl = await resolveAttachmentDataUrl(att);
+                const { previewHeadBase64, ...rest } = att;
+                void previewHeadBase64;
+                resolvedAtts[id] = { ...rest, data: dataUrl };
+              } catch {
+                resolvedAtts[id] = att;
+                skippedLargeCount++;
+              }
+            }
+          } else {
+            resolvedAtts[id] = att;
+          }
+        }
+        processedNote = { ...note, attachments: resolvedAtts };
+      }
+    }
+
+    noteJsonChunks.push((i === 0 ? '' : ',\n    ') + JSON.stringify(processedNote));
+  }
+
+  const now = new Date();
+  const dateStr = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
+  const suffix = includeAttachments ? 'full' : 'text_only';
+  const filename = `mymemo_backup_${dateStr}_${suffix}.json`;
+
+  const stats = {
+    projectsCount: projects.length,
+    notesCount: notes.length,
+    attachmentsCount: includeAttachments ? totalAttachmentsCount : 0,
+  };
+
+  const headerPart =
+    `{\n  "version": 2,\n  "appName": "MyMemo",\n  "createdAt": ${JSON.stringify(now.toISOString())},\n` +
+    `  "stats": ${JSON.stringify(stats, null, 2)},\n` +
+    `  "projects": ${JSON.stringify(projects, null, 2)},\n` +
+    `  "notes": [\n    `;
+  const footerPart = `\n  ]\n}\n`;
+
+  const blob = new Blob([headerPart, ...noteJsonChunks, footerPart], {
+    type: 'application/json;charset=utf-8',
+  });
+  const sizeKb = Math.round(blob.size / 1024);
+
+  return {
+    filename,
+    blob,
+    sizeKb,
+    attachmentsCount: stats.attachmentsCount,
+    skippedLargeCount,
   };
 }
 

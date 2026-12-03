@@ -4,6 +4,14 @@ import { marked } from 'marked';
 import { compressImageToDataUrl } from '../utils/image';
 import { processFileForNote } from '../utils/file';
 import { cleanLegacyAttachments, renderAttachmentsInHtml, invalidateAttachmentBlobUrl } from '../utils/attachment';
+import {
+  hydrateAttachmentBlobUrls,
+  resolveAttachmentUrlOrData,
+  resolveAttachmentDataUrl,
+  storeAttachmentFile,
+  saveUpdatedAttachmentRecord,
+  isIdbBlobRef,
+} from '../utils/attachmentStorage';
 import { exportNoteToPdf, contentHasDocumentAttachments, type PdfAttachmentMode, type PdfToggleOpenState } from '../utils/exportPdf';
 import { PPTX_EDITING_ENABLED } from '../utils/featureFlags';
 import { resolveCardAction, buildImportBlock, importErrorMessage, withSavedAttachment, withRestoredOriginal, invalidateCardCaches } from '../utils/attachmentCardActions';
@@ -497,6 +505,33 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     }
   }, [note?.attachments]);
 
+  // 현재 메모가 기기 전용(로컬 전용)인지 여부 (상위 폴더 체인 포함)
+  const isCurrentNoteLocalOnly = useMemo(() => {
+    if (!note) return false;
+    if (note.isLocalOnly) return true;
+    let curr = projects.find((p) => p.id === note.projectId);
+    while (curr) {
+      if (curr.isLocalOnly) return true;
+      if (!curr.parentId) break;
+      curr = projects.find((p) => p.id === curr?.parentId);
+    }
+    return false;
+  }, [note, projects]);
+
+  // 대용량(idb-blob:) 첨부파일의 ObjectURL 비동기 하이드레이션
+  const [blobHydrationTick, setBlobHydrationTick] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    hydrateAttachmentBlobUrls(localAttachments).then((hydrated) => {
+      if (!cancelled && hydrated) {
+        setBlobHydrationTick((t) => t + 1);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [localAttachments]);
+
   // 화면 너비 및 기기 환경에 따라 기본 뷰 모드 자동 조정
   useEffect(() => {
     if (isMobileEnvironment()) {
@@ -919,7 +954,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
   const renderedPreviewHtml = useMemo(() => {
     return renderMarkdown(debouncedPreviewContent);
-  }, [debouncedPreviewContent, localAttachments]);
+  }, [debouncedPreviewContent, localAttachments, blobHydrationTick]);
 
   const previewContainerRef = useRef<HTMLDivElement>(null);
   const previewScrollTopRef = useRef<number>(0);
@@ -2213,22 +2248,27 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     });
   };
 
-  // 커서 위치에 첨부파일을 깔끔한 단일 줄 태그로 삽입하고 data는 note.attachments에 보관
+  // 커서 위치에 첨부파일(AttachmentItem 객체 또는 dataUrl)을 깔끔한 단일 줄 태그로 삽입
   const insertAttachmentAtCursor = (
     attName: string,
-    dataUrl: string,
+    dataUrlOrItem: string | AttachmentItem,
     mimeType: string = 'image/webp'
   ) => {
-    const attId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const attId = typeof dataUrlOrItem === 'string'
+      ? `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+      : dataUrlOrItem.id;
+    const attItem: AttachmentItem = typeof dataUrlOrItem === 'string'
+      ? {
+          id: attId,
+          name: attName,
+          type: mimeType,
+          data: dataUrlOrItem,
+        }
+      : dataUrlOrItem;
     const safeName = attName.replace(/`/g, "'").replace(/[\[\]]/g, '').trim();
     const updatedAttachments: Record<string, AttachmentItem> = {
       ...localAttachmentsRef.current,
-      [attId]: {
-        id: attId,
-        name: attName,
-        type: mimeType,
-        data: dataUrl,
-      },
+      [attId]: attItem,
     };
 
     setLocalAttachments(updatedAttachments);
@@ -2314,33 +2354,55 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     }
   };
 
+  // 공통 문서 파일 첨부 처리 (로컬 전용 메모/폴더는 용량 무제한 + 10MB 초과 시 IndexedDB Blob 직접 저장)
+  const attachSelectedDocumentFile = async (
+    file: File,
+    mimeType: string,
+    label: string,
+    setLoading: React.Dispatch<React.SetStateAction<boolean>>,
+    inputRef: React.RefObject<HTMLInputElement | null>
+  ) => {
+    if (!isCurrentNoteLocalOnly && file.size > 70 * 1024 * 1024) {
+      const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+      const proceed = window.confirm(
+        `선택한 ${label} 파일(${sizeMb}MB)은 70MB를 초과합니다.\n\n` +
+        `GitHub 클라우드 동기화는 Base64 변환 후 단일 파일 100MB 한도로 인해 동기화가 차단될 수 있습니다.\n` +
+        `이 메모나 폴더를 🔒 '기기 전용(로컬)'으로 설정하면 용량 제한 없이 쾌적하게 보관할 수 있습니다.\n\n` +
+        `그래도 현재 메모에 첨부하시겠습니까?`
+      );
+      if (!proceed) {
+        if (inputRef.current) inputRef.current.value = '';
+        return;
+      }
+    }
+
+    setLoading(true);
+    try {
+      const attId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const attItem = await storeAttachmentFile(file, attId, file.name, mimeType);
+      insertAttachmentAtCursor(file.name, attItem, mimeType);
+    } catch (err) {
+      console.error(`${label} 업로드 실패:`, err);
+      alert(`${label} 파일을 불러오지 못했습니다.`);
+    } finally {
+      setLoading(false);
+      if (inputRef.current) inputRef.current.value = '';
+    }
+  };
+
   // 2. 사진 파일 선택 버튼 핸들러 (모바일/PC 지원)
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
+    // 사진 선택기에서 실수로 PDF를 선택했더라도 정상적으로 PDF 처리 지원
+    if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+      await attachSelectedDocumentFile(file, 'application/pdf', 'PDF', setIsProcessingImage, fileInputRef);
+      return;
+    }
+
     setIsProcessingImage(true);
     try {
-      // 사진 선택기에서 실수로 PDF를 선택했더라도 정상적으로 PDF 처리 지원
-      if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
-        const reader = new FileReader();
-        reader.onload = (event) => {
-          const dataUrl = event.target?.result as string;
-          if (dataUrl) {
-            insertAttachmentAtCursor(file.name, dataUrl, 'application/pdf');
-          }
-          setIsProcessingImage(false);
-          if (fileInputRef.current) fileInputRef.current.value = '';
-        };
-        reader.onerror = () => {
-          alert('PDF 파일을 읽지 못했습니다.');
-          setIsProcessingImage(false);
-          if (fileInputRef.current) fileInputRef.current.value = '';
-        };
-        reader.readAsDataURL(file);
-        return;
-      }
-
       const compressed = await compressImageToDataUrl(file, 1000, 0.75);
       insertAttachmentAtCursor(file.name.replace(/\.[^/.]+$/, ''), compressed, file.type || 'image/webp');
     } catch (err) {
@@ -2356,150 +2418,34 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const handlePdfFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-
-    if (file.size > 25 * 1024 * 1024) {
-      alert('25MB 이하의 PDF 파일만 첨부할 수 있습니다.');
-      if (pdfInputRef.current) pdfInputRef.current.value = '';
-      return;
-    }
-
-    setIsProcessingPdf(true);
-    try {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const dataUrl = event.target?.result as string;
-        if (dataUrl) {
-          insertAttachmentAtCursor(file.name, dataUrl, 'application/pdf');
-        }
-        setIsProcessingPdf(false);
-        if (pdfInputRef.current) pdfInputRef.current.value = '';
-      };
-      reader.onerror = () => {
-        alert('PDF 파일을 읽는 중 오류가 발생했습니다.');
-        setIsProcessingPdf(false);
-        if (pdfInputRef.current) pdfInputRef.current.value = '';
-      };
-      reader.readAsDataURL(file);
-    } catch (err) {
-      console.error('PDF 업로드 실패:', err);
-      alert('PDF 파일을 불러오지 못했습니다.');
-      setIsProcessingPdf(false);
-      if (pdfInputRef.current) pdfInputRef.current.value = '';
-    }
+    await attachSelectedDocumentFile(file, 'application/pdf', 'PDF', setIsProcessingPdf, pdfInputRef);
   };
 
   // 4. 한글(HWP/HWPX) 문서 전용 파일 선택 핸들러
   const handleHwpFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-
-    if (file.size > 30 * 1024 * 1024) {
-      alert('30MB 이하의 한글(HWP) 파일만 첨부할 수 있습니다.');
-      if (hwpInputRef.current) hwpInputRef.current.value = '';
-      return;
-    }
-
-    setIsProcessingHwp(true);
-    try {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const dataUrl = event.target?.result as string;
-        if (dataUrl) {
-          insertAttachmentAtCursor(file.name, dataUrl, 'application/x-hwp');
-        }
-        setIsProcessingHwp(false);
-        if (hwpInputRef.current) hwpInputRef.current.value = '';
-      };
-      reader.onerror = () => {
-        alert('한글(HWP) 파일을 읽는 중 오류가 발생했습니다.');
-        setIsProcessingHwp(false);
-        if (hwpInputRef.current) hwpInputRef.current.value = '';
-      };
-      reader.readAsDataURL(file);
-    } catch (err) {
-      console.error('HWP 업로드 실패:', err);
-      alert('한글 파일을 불러오지 못했습니다.');
-      setIsProcessingHwp(false);
-      if (hwpInputRef.current) hwpInputRef.current.value = '';
-    }
+    await attachSelectedDocumentFile(file, 'application/x-hwp', '한글(HWP)', setIsProcessingHwp, hwpInputRef);
   };
 
   // 4-2. 엑셀/CSV(XLSX, XLS, CSV) 문서 전용 파일 선택 핸들러
   const handleExcelFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-
-    if (file.size > 30 * 1024 * 1024) {
-      alert('30MB 이하의 스프레드시트 파일만 첨부할 수 있습니다.');
-      if (excelInputRef.current) excelInputRef.current.value = '';
-      return;
-    }
-
-    setIsProcessingExcel(true);
-    try {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const dataUrl = event.target?.result as string;
-        if (dataUrl) {
-          const mime =
-            file.type ||
-            (file.name.toLowerCase().endsWith('.csv')
-              ? 'text/csv'
-              : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-          insertAttachmentAtCursor(file.name, dataUrl, mime);
-        }
-        setIsProcessingExcel(false);
-        if (excelInputRef.current) excelInputRef.current.value = '';
-      };
-      reader.onerror = () => {
-        alert('스프레드시트 파일을 읽는 중 오류가 발생했습니다.');
-        setIsProcessingExcel(false);
-        if (excelInputRef.current) excelInputRef.current.value = '';
-      };
-      reader.readAsDataURL(file);
-    } catch (err) {
-      console.error('엑셀 업로드 실패:', err);
-      alert('엑셀 파일을 불러오지 못했습니다.');
-      setIsProcessingExcel(false);
-      if (excelInputRef.current) excelInputRef.current.value = '';
-    }
+    const mime =
+      file.type ||
+      (file.name.toLowerCase().endsWith('.csv')
+        ? 'text/csv'
+        : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    await attachSelectedDocumentFile(file, mime, '스프레드시트', setIsProcessingExcel, excelInputRef);
   };
 
   // 4-3. 워드(DOCX, DOC) 문서 전용 파일 선택 핸들러
   const handleDocxFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-
-    if (file.size > 30 * 1024 * 1024) {
-      alert('30MB 이하의 워드 파일만 첨부할 수 있습니다.');
-      if (docxInputRef.current) docxInputRef.current.value = '';
-      return;
-    }
-
-    setIsProcessingDocx(true);
-    try {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const dataUrl = event.target?.result as string;
-        if (dataUrl) {
-          const mime = file.type || 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-          insertAttachmentAtCursor(file.name, dataUrl, mime);
-        }
-        setIsProcessingDocx(false);
-        if (docxInputRef.current) docxInputRef.current.value = '';
-      };
-      reader.onerror = () => {
-        alert('워드 파일을 읽는 중 오류가 발생했습니다.');
-        setIsProcessingDocx(false);
-        if (docxInputRef.current) docxInputRef.current.value = '';
-      };
-      reader.readAsDataURL(file);
-    } catch (err) {
-      console.error('워드 업로드 실패:', err);
-      alert('워드 파일을 불러오지 못했습니다.');
-      setIsProcessingDocx(false);
-      if (docxInputRef.current) docxInputRef.current.value = '';
-    }
+    const mime = file.type || 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    await attachSelectedDocumentFile(file, mime, '워드(DOCX)', setIsProcessingDocx, docxInputRef);
   };
 
   // 3. 에디터 본문 드래그 앤 드롭 핸들러
@@ -2698,11 +2644,15 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       const att = attId ? localAttachmentsRef.current[attId] : null;
       if (att && att.data) {
         const curr = pdfPagesRef.current.get(attId!) || 1;
-        setActivePdfModal({
-          data: att.data,
-          title,
-          initialPage: curr,
-        });
+        resolveAttachmentUrlOrData(att)
+          .then((resolvedData) => {
+            setActivePdfModal({
+              data: resolvedData,
+              title,
+              initialPage: curr,
+            });
+          })
+          .catch((err) => alert(err?.message || 'PDF 문서를 불러오지 못했습니다.'));
       }
       return;
     }
@@ -2717,12 +2667,16 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       const att = attId ? localAttachmentsRef.current[attId] : null;
       if (attId && att && att.data) {
         const curr = pdfPagesRef.current.get(attId) || 1;
-        setActivePdfEditorModal({
-          attId,
-          data: att.data,
-          title,
-          initialPage: curr,
-        });
+        resolveAttachmentDataUrl(att)
+          .then((resolvedData) => {
+            setActivePdfEditorModal({
+              attId,
+              data: resolvedData,
+              title,
+              initialPage: curr,
+            });
+          })
+          .catch((err) => alert(err?.message || 'PDF 편집기를 열지 못했습니다.'));
       }
       return;
     }
@@ -2763,12 +2717,13 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       e.stopPropagation();
       const attId = editHwpBtn.getAttribute('data-att-id');
       const title = editHwpBtn.getAttribute('data-file-name') || '한글 문서';
-      if (attId && localAttachments[attId]) {
-        setActiveHwpEditorModal({
-          attId,
-          data: localAttachments[attId].data,
-          title,
-        });
+      const att = attId ? localAttachmentsRef.current[attId] : null;
+      if (attId && att) {
+        resolveAttachmentDataUrl(att)
+          .then((resolvedData) => {
+            setActiveHwpEditorModal({ attId, data: resolvedData, title });
+          })
+          .catch((err) => alert(err?.message || '한글 편집기를 열지 못했습니다.'));
       }
       return;
     }
@@ -2780,14 +2735,14 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       e.stopPropagation();
       const attId = fullscreenHwpBtn.getAttribute('data-att-id');
       const title = fullscreenHwpBtn.getAttribute('data-file-name') || '한글 문서';
-      if (attId && localAttachments[attId]) {
+      const att = attId ? localAttachmentsRef.current[attId] : null;
+      if (attId && att) {
         const curr = hwpPagesRef.current.get(attId) || 1;
-        setActiveHwpModal({
-          attId,
-          data: localAttachments[attId].data,
-          title,
-          initialPage: curr,
-        });
+        resolveAttachmentUrlOrData(att)
+          .then((resolvedData) => {
+            setActiveHwpModal({ attId, data: resolvedData, title, initialPage: curr });
+          })
+          .catch((err) => alert(err?.message || '한글 뷰어를 열지 못했습니다.'));
       }
       return;
     }
@@ -2813,11 +2768,15 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
       if (targetAtt && targetAtt.data) {
         const resolvedAttId = targetAtt.id || attId || Object.keys(attachmentsMap).find(k => attachmentsMap[k] === targetAtt) || '';
-        setActiveExcelEditorModal({
-          attId: resolvedAttId,
-          data: targetAtt.data,
-          title: targetAtt.name || title,
-        });
+        resolveAttachmentDataUrl(targetAtt)
+          .then((resolvedData) => {
+            setActiveExcelEditorModal({
+              attId: resolvedAttId,
+              data: resolvedData,
+              title: targetAtt.name || title,
+            });
+          })
+          .catch((err) => alert(err?.message || '엑셀 편집기를 열지 못했습니다.'));
       }
       return;
     }
@@ -2843,11 +2802,15 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
       if (targetAtt && targetAtt.data) {
         const resolvedAttId = targetAtt.id || attId || Object.keys(attachmentsMap).find(k => attachmentsMap[k] === targetAtt) || '';
-        setActiveExcelModal({
-          attId: resolvedAttId,
-          data: targetAtt.data,
-          title: targetAtt.name || title,
-        });
+        resolveAttachmentDataUrl(targetAtt)
+          .then((resolvedData) => {
+            setActiveExcelModal({
+              attId: resolvedAttId,
+              data: resolvedData,
+              title: targetAtt.name || title,
+            });
+          })
+          .catch((err) => alert(err?.message || '엑셀 뷰어를 열지 못했습니다.'));
       }
       return;
     }
@@ -2873,7 +2836,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         });
 
       if (card && sheetName && targetAtt?.data) {
-        switchExcelInlineSheet(card, sheetName, targetAtt.data);
+        resolveAttachmentDataUrl(targetAtt)
+          .then((resolvedData) => switchExcelInlineSheet(card, sheetName, resolvedData))
+          .catch((err) => console.warn('시트 전환 실패:', err));
       }
       return;
     }
@@ -2885,12 +2850,11 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       e.stopPropagation();
       const attId = editDocxBtn.getAttribute('data-att-id');
       const title = editDocxBtn.getAttribute('data-file-name') || '워드 문서';
-      if (attId && localAttachments[attId]) {
-        setActiveDocxEditorModal({
-          attId,
-          data: localAttachments[attId].data,
-          title,
-        });
+      const att = attId ? localAttachmentsRef.current[attId] : null;
+      if (attId && att) {
+        resolveAttachmentDataUrl(att)
+          .then((resolvedData) => setActiveDocxEditorModal({ attId, data: resolvedData, title }))
+          .catch((err) => alert(err?.message || '워드 편집기를 열지 못했습니다.'));
       }
       return;
     }
@@ -2902,12 +2866,11 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       e.stopPropagation();
       const attId = fullscreenDocxBtn.getAttribute('data-att-id');
       const title = fullscreenDocxBtn.getAttribute('data-file-name') || '워드 문서';
-      if (attId && localAttachments[attId]) {
-        setActiveDocxModal({
-          attId,
-          data: localAttachments[attId].data,
-          title,
-        });
+      const att = attId ? localAttachmentsRef.current[attId] : null;
+      if (attId && att) {
+        resolveAttachmentDataUrl(att)
+          .then((resolvedData) => setActiveDocxModal({ attId, data: resolvedData, title }))
+          .catch((err) => alert(err?.message || '워드 뷰어를 열지 못했습니다.'));
       }
       return;
     }
@@ -2919,12 +2882,11 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       e.stopPropagation();
       const attId = editPptxBtn.getAttribute('data-att-id');
       const title = editPptxBtn.getAttribute('data-file-name') || '파워포인트 발표 자료';
-      if (attId && localAttachments[attId]) {
-        setActivePptxEditorModal({
-          attId,
-          data: localAttachments[attId].data,
-          title,
-        });
+      const att = attId ? localAttachmentsRef.current[attId] : null;
+      if (attId && att) {
+        resolveAttachmentDataUrl(att)
+          .then((resolvedData) => setActivePptxEditorModal({ attId, data: resolvedData, title }))
+          .catch((err) => alert(err?.message || '파워포인트 편집기를 열지 못했습니다.'));
       }
       return;
     }
@@ -2936,29 +2898,59 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       e.stopPropagation();
       const attId = fullscreenPptxBtn.getAttribute('data-att-id');
       const title = fullscreenPptxBtn.getAttribute('data-file-name') || '파워포인트 발표 자료';
-      if (attId && localAttachments[attId]) {
-        setActivePptxModal({
-          attId,
-          data: localAttachments[attId].data,
-          title,
-        });
+      const att = attId ? localAttachmentsRef.current[attId] : null;
+      if (attId && att) {
+        resolveAttachmentUrlOrData(att)
+          .then((resolvedData) => setActivePptxModal({ attId, data: resolvedData, title }))
+          .catch((err) => alert(err?.message || '파워포인트 뷰어를 열지 못했습니다.'));
       }
       return;
     }
 
-    // 7-13. 바이너리/모든 첨부파일 [🔍 헥스 편집기] 또는 바이너리 뷰어 클릭 시 울트라에디트 모달 열기
+    // 7-12. 대용량(idb-blob) 다운로드 링크 미하이드레이션 폴백 처리
+    const downloadBtn = target.closest<HTMLAnchorElement>('.att-btn-download');
+    if (downloadBtn) {
+      const hrefVal = downloadBtn.getAttribute('href') || '';
+      if (!hrefVal || hrefVal === '#') {
+        e.preventDefault();
+        e.stopPropagation();
+        const attId = downloadBtn.getAttribute('data-att-id');
+        const dlName = downloadBtn.getAttribute('data-file-name') || 'download';
+        const att = attId ? localAttachmentsRef.current[attId] : null;
+        if (att) {
+          resolveAttachmentUrlOrData(att)
+            .then((url) => {
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = dlName;
+              document.body.appendChild(a);
+              a.click();
+              document.body.removeChild(a);
+            })
+            .catch((err) => alert(err?.message || '파일 다운로드 준비에 실패했습니다.'));
+        }
+        return;
+      }
+    }
+
+    // 7-13. 바이너리/텍스트/모든 첨부파일 [🔍 헥스/텍스트 편집기] 클릭 시 울트라에디트 모달 열기
     const hexBtn = target.closest<HTMLElement>('.hex-btn-edit') || target.closest<HTMLElement>('.binary-container');
     if (hexBtn) {
       e.preventDefault();
       e.stopPropagation();
       const attId = hexBtn.getAttribute('data-att-id');
       const title = hexBtn.getAttribute('data-file-name') || '바이너리 파일';
-      if (attId && localAttachments[attId]) {
-        setActiveHexModal({
-          attId,
-          data: localAttachments[attId].data,
-          title,
-        });
+      const att = attId ? localAttachmentsRef.current[attId] : null;
+      if (attId && att) {
+        resolveAttachmentUrlOrData(att)
+          .then((resolvedData) => {
+            setActiveHexModal({
+              attId,
+              data: resolvedData,
+              title,
+            });
+          })
+          .catch((err) => alert(err?.message || '파일을 열지 못했습니다.'));
       }
       return;
     }
@@ -4268,16 +4260,31 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           title={activePdfModal.title}
           initialPage={activePdfModal.initialPage}
           onOpenEditor={() => {
-            const attId = Object.keys(localAttachments).find(
-              (id) => localAttachments[id].data === activePdfModal.data
+            const attId = Object.keys(localAttachmentsRef.current).find(
+              (id) => localAttachmentsRef.current[id].data === activePdfModal.data || localAttachmentsRef.current[id].name === activePdfModal.title
             ) || '';
-            setActivePdfEditorModal({
-              attId,
-              data: activePdfModal.data,
-              title: activePdfModal.title,
-              initialPage: activePdfModal.initialPage || 1,
-            });
+            const targetAtt = attId ? localAttachmentsRef.current[attId] : undefined;
+            const modalTitle = activePdfModal.title;
+            const modalInitPage = activePdfModal.initialPage || 1;
+            const fallbackData = activePdfModal.data;
             setActivePdfModal(null);
+            if (targetAtt) {
+              resolveAttachmentDataUrl(targetAtt).then((resolvedData) => {
+                setActivePdfEditorModal({
+                  attId,
+                  data: resolvedData,
+                  title: modalTitle,
+                  initialPage: modalInitPage,
+                });
+              });
+            } else {
+              setActivePdfEditorModal({
+                attId,
+                data: fallbackData,
+                title: modalTitle,
+                initialPage: modalInitPage,
+              });
+            }
           }}
         />
       )}
@@ -4310,8 +4317,14 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
               invalidatePdfCache(attId);
               invalidateAttachmentBlobUrl(attId);
 
-              // 2. 첨부파일 목록 상태 업데이트 및 상위 메모 저장 (처음 저장 시 원본 PDF를 originalData로 보관)
-              const updatedAtts = withSavedAttachment(localAttachmentsRef.current, attId, updatedDataUrl);
+              // 2. 첨부파일 목록 상태 업데이트 및 상위 메모 저장
+              const existingAtt = localAttachmentsRef.current[attId];
+              const updatedAtts = isIdbBlobRef(existingAtt?.data)
+                ? {
+                    ...localAttachmentsRef.current,
+                    [attId]: await saveUpdatedAttachmentRecord(existingAtt, attId, updatedDataUrl),
+                  }
+                : withSavedAttachment(localAttachmentsRef.current, attId, updatedDataUrl);
               setLocalAttachments(updatedAtts);
               localAttachmentsRef.current = updatedAtts;
               onUpdateNote({ attachments: updatedAtts });
@@ -4341,15 +4354,20 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           attId={activeHwpModal.attId}
           initialPage={activeHwpModal.initialPage}
           onOpenEditor={() => {
-            const attId = activeHwpModal.attId || Object.keys(localAttachments).find(
-              (id) => localAttachments[id].data === activeHwpModal.data
+            const attId = activeHwpModal.attId || Object.keys(localAttachmentsRef.current).find(
+              (id) => localAttachmentsRef.current[id].data === activeHwpModal.data || localAttachmentsRef.current[id].name === activeHwpModal.title
             ) || '';
-            setActiveHwpEditorModal({
-              attId,
-              data: activeHwpModal.data,
-              title: activeHwpModal.title,
-            });
+            const targetAtt = attId ? localAttachmentsRef.current[attId] : undefined;
+            const modalTitle = activeHwpModal.title;
+            const fallbackData = activeHwpModal.data;
             setActiveHwpModal(null);
+            if (targetAtt) {
+              resolveAttachmentDataUrl(targetAtt).then((resolvedData) => {
+                setActiveHwpEditorModal({ attId, data: resolvedData, title: modalTitle });
+              });
+            } else {
+              setActiveHwpEditorModal({ attId, data: fallbackData, title: modalTitle });
+            }
           }}
         />
       )}
@@ -4825,21 +4843,25 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           title={activeHexModal.title}
           attId={activeHexModal.attId}
           initialMode={activeHexModal.initialMode}
-          onSave={async (updatedDataUrl) => {
+          onSave={async (updatedDataUrl, updatedBlob) => {
             const attId = activeHexModal.attId;
             if (attId) {
               invalidateAttachmentBlobUrl(attId);
+              const existingAtt = localAttachmentsRef.current[attId];
+              const savedAtt = await saveUpdatedAttachmentRecord(
+                existingAtt,
+                attId,
+                updatedBlob || updatedDataUrl
+              );
               const updatedAtts = {
                 ...localAttachmentsRef.current,
-                [attId]: {
-                  ...(localAttachmentsRef.current[attId] || {}),
-                  data: updatedDataUrl,
-                },
+                [attId]: savedAtt,
               };
               setLocalAttachments(updatedAtts);
               localAttachmentsRef.current = updatedAtts;
               onUpdateNote({ attachments: updatedAtts });
-              setActiveHexModal((prev) => prev ? { ...prev, data: updatedDataUrl } : null);
+              const resolvedModalData = await resolveAttachmentUrlOrData(savedAtt);
+              setActiveHexModal((prev) => prev ? { ...prev, data: resolvedModalData } : null);
             }
           }}
         />

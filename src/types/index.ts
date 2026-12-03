@@ -15,7 +15,9 @@ export interface AttachmentItem {
   id: string; // 첨부파일 고유 키 (예: 'att-12345')
   name: string; // 파일 이름 (예: '문서.pdf', '캡처.png')
   type: string; // MIME 타입 (예: 'application/pdf', 'image/webp')
-  data: string; // Base64 data URL
+  data: string; // Base64 data URL 또는 'idb-blob:<id>' (대용량 로컬 Blob 저장소 참조)
+  size?: number; // 원본 바이트 크기 (idb-blob 및 대용량 표시용)
+  previewHeadBase64?: string; // 대용량(idb-blob) 파일의 앞부분(최대 16KB) 미리보기 Base64
   originalData?: string; // 최초 웹 수정 전 원본 백업 데이터 URL
   originalDate?: string; // 최초 백업 일시 (ISO 문자열)
   editorEngine?: 'exceljs' | 'sheetjs' | 'superdoc' | 'legacy'; // 선호 편집/저장 엔진 (엑셀: exceljs | 워드: superdoc)

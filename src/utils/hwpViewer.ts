@@ -1,4 +1,5 @@
 import init, { HwpDocument } from '@rhwp/core';
+import { isIdbBlobRef, resolveBytesFromDataOrUrl } from './attachmentStorage';
 
 // 편집기(rhwp studio)와 동일한 wasm 1개를 공유하여 번들 중복 및 프리캐시 19MB 낭비 방지
 const wasmUrl = `${import.meta.env.BASE_URL}rhwp/assets/rhwp_bg-B5Jf95sq.wasm`;
@@ -92,7 +93,9 @@ export async function loadHwpDocument(dataOrUrl: string, cacheKey?: string): Pro
   await initHwpWasm();
 
   let bytes: Uint8Array;
-  if (dataOrUrl.startsWith('data:')) {
+  if (isIdbBlobRef(dataOrUrl)) {
+    bytes = await resolveBytesFromDataOrUrl(dataOrUrl);
+  } else if (dataOrUrl.startsWith('data:')) {
     const commaIdx = dataOrUrl.indexOf(',');
     const base64 = commaIdx !== -1 ? dataOrUrl.slice(commaIdx + 1) : dataOrUrl;
     const binary = atob(base64);

@@ -1,5 +1,6 @@
 import type { AttachmentItem, GitHubConfig, Note, Project, SyncSummary } from '../types';
 import { cleanLegacyAttachments } from '../utils/attachment';
+import { isIdbBlobRef, resolveAttachmentDataUrl } from '../utils/attachmentStorage';
 import { 
   saveNote, 
   deleteNote,
@@ -105,15 +106,14 @@ updatedAt: "${note.updatedAt}"
 `;
   let body = note.content;
   if (note.attachments && Object.keys(note.attachments).length > 0) {
-    let attsToSerialize = note.attachments;
-    if (!syncOriginalBackup) {
-      attsToSerialize = {};
-      Object.entries(note.attachments).forEach(([id, att]) => {
-        // 원본 백업은 기본적으로 기기 내부에만 보관하고 GitHub 동기화 시에는 제외하여 크기 낭비 방지
-        const { originalData, originalDate, ...rest } = att;
-        attsToSerialize[id] = rest as AttachmentItem;
-      });
-    }
+    const attsToSerialize: Record<string, AttachmentItem> = {};
+    Object.entries(note.attachments).forEach(([id, att]) => {
+      // previewHeadBase64는 로컬 전용 빠른 미리보기 캐시이므로 GitHub 파일에서 제외
+      const { previewHeadBase64, originalData, originalDate, ...rest } = att;
+      attsToSerialize[id] = syncOriginalBackup
+        ? ({ ...rest, ...(originalData ? { originalData } : {}), ...(originalDate ? { originalDate } : {}) } as AttachmentItem)
+        : (rest as AttachmentItem);
+    });
     const serializedAtts = JSON.stringify(attsToSerialize);
     body += `\n\n<!-- MYMEMO_ATTACHMENTS:\n${serializedAtts}\n:MYMEMO_ATTACHMENTS -->\n`;
   }
@@ -481,7 +481,44 @@ export async function syncWithGitHub(config: GitHubConfig): Promise<SyncSummary>
       remotePath = legacyPath;
     }
 
-    const serializedContent = serializeNoteToMarkdown(note, folderPath, config.syncOriginalBackup);
+    // idb-blob 대용량 첨부가 포함된 동기화 대상 메모는 Base64 변환 전 용량 사전 검사 및 하이드레이션 수행
+    let syncableNote = note;
+    let preBlockedError: string | undefined;
+    if (note.attachments && Object.values(note.attachments).some((a) => isIdbBlobRef(a?.data))) {
+      let estimatedTotalBytes = new Blob([note.content || '']).size;
+      for (const att of Object.values(note.attachments)) {
+        if (isIdbBlobRef(att?.data)) {
+          estimatedTotalBytes += Math.ceil((att.size || 0) * 1.35);
+        } else if (att?.data) {
+          estimatedTotalBytes += att.data.length;
+        }
+      }
+      if (estimatedTotalBytes >= 100 * 1024 * 1024) {
+        const estMb = (estimatedTotalBytes / (1024 * 1024)).toFixed(1);
+        preBlockedError = `메모 '${note.title}'의 예상 크기(${estMb}MB)가 GitHub 단일 파일 한도(100MB)를 초과하여 동기화가 차단되었습니다. 대용량 파일은 🔒 '기기 전용(로컬)' 폴더로 옮겨 주세요.`;
+      } else {
+        const resolvedAtts: Record<string, AttachmentItem> = {};
+        for (const [id, att] of Object.entries(note.attachments)) {
+          if (isIdbBlobRef(att?.data)) {
+            const resolvedDataUrl = await resolveAttachmentDataUrl(att);
+            resolvedAtts[id] = { ...att, data: resolvedDataUrl };
+          } else {
+            resolvedAtts[id] = att;
+          }
+        }
+        syncableNote = { ...note, attachments: resolvedAtts };
+      }
+    }
+
+    const serializedContent = preBlockedError
+      ? ''
+      : serializeNoteToMarkdown(syncableNote, folderPath, config.syncOriginalBackup);
+    const tryUpload = async (targetPath: string, message: string, sha?: string) => {
+      if (preBlockedError) {
+        return { success: false, error: preBlockedError };
+      }
+      return uploadFileToGitHub(config, targetPath, serializedContent, message, sha);
+    };
 
     if (remoteFile) {
       // 3단계의 '신규 파일 다운로드'에서 중복 처리되지 않도록 맵에서 제거
@@ -526,10 +563,8 @@ export async function syncWithGitHub(config: GitHubConfig): Promise<SyncSummary>
           await deleteFileFromGitHub(config, remotePath, remoteFile.sha, `Rename note: ${note.title}`);
         }
 
-        const upRes = await uploadFileToGitHub(
-          config,
+        const upRes = await tryUpload(
           expectedPath,
-          serializedContent,
           `Update note: ${note.title}`,
           remotePath === expectedPath ? remoteFile.sha : undefined
         );
@@ -545,10 +580,8 @@ export async function syncWithGitHub(config: GitHubConfig): Promise<SyncSummary>
         // [경우 D] 본문 내용은 동일하나, 폴더명 변경이나 하위 폴더 계층 이동으로 원격 파일 경로가 변경된 경우:
         // 원격의 이전 위치 파일 삭제 및 새 경로로 이동 업로드
         await deleteFileFromGitHub(config, remotePath, remoteFile.sha, `Move note: ${note.title}`);
-        const upRes = await uploadFileToGitHub(
-          config,
+        const upRes = await tryUpload(
           expectedPath,
-          serializedContent,
           `Move note to new path: ${note.title}`
         );
         recordUpRes(upRes);
@@ -573,10 +606,8 @@ export async function syncWithGitHub(config: GitHubConfig): Promise<SyncSummary>
 
           if (localTime >= remoteTime) {
             // 로컬이 더 최신이면 원격에 덮어쓰기
-            const upRes = await uploadFileToGitHub(
-              config,
+            const upRes = await tryUpload(
               expectedPath,
-              serializedContent,
               `Update note: ${note.title}`,
               remoteFile.sha
             );
@@ -605,10 +636,8 @@ export async function syncWithGitHub(config: GitHubConfig): Promise<SyncSummary>
         // [경우 D] 내용 SHA는 동일하지만, 폴더 이동으로 파일 경로가 달라진 경우(remotePath !== expectedPath)!
         if (remotePath !== expectedPath) {
           await deleteFileFromGitHub(config, remotePath, remoteFile.sha, `Move note path: ${note.title}`);
-          const upRes = await uploadFileToGitHub(
-            config,
+          const upRes = await tryUpload(
             expectedPath,
-            serializedContent,
             `Move note: ${note.title}`
           );
           recordUpRes(upRes);
@@ -631,10 +660,8 @@ export async function syncWithGitHub(config: GitHubConfig): Promise<SyncSummary>
 
       if (note.syncStatus === 'pending' || !note.githubPath || isRecentlyModified) {
         // 새로 작성되었거나 최근 5분 내 수정된 로컬 메모는 원격에 생성 업로드!
-        const upRes = await uploadFileToGitHub(
-          config,
+        const upRes = await tryUpload(
           expectedPath,
-          serializedContent,
           `Create note: ${note.title}`
         );
         recordUpRes(upRes);

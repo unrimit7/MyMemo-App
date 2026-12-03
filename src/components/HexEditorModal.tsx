@@ -31,6 +31,11 @@ import {
   encodeStringToBytes,
   type InspectorData,
 } from '../utils/hexViewer';
+import {
+  resolveBytesFromDataOrUrl,
+  isIdbBlobRef,
+  LARGE_ATTACHMENT_THRESHOLD_BYTES,
+} from '../utils/attachmentStorage';
 import { useFloatingWindow } from './useFloatingWindow';
 
 // 울트라에디트(UltraEdit)의 상징적인 10/010 16진수 아이콘 (Image 2 & 3)
@@ -81,7 +86,7 @@ export interface HexEditorModalProps {
   title: string;
   attId?: string;
   initialMode?: 'hex' | 'text';
-  onSave?: (updatedDataUrl: string) => Promise<void> | void;
+  onSave?: (updatedDataUrl: string, updatedBlob?: Blob) => Promise<void> | void;
 }
 
 const ROW_HEIGHT = 26; // 한 행 높이(px)
@@ -162,17 +167,26 @@ export const HexEditorModal: React.FC<HexEditorModalProps> = ({
   const [scrollTop, setScrollTop] = useState<number>(0);
   const [viewportHeight, setViewportHeight] = useState<number>(600);
 
-  // 데이터 로드
+  // 데이터 로드 (data: URL, blob: URL, idb-blob: 모두 지원)
+  const [isLoadingBytes, setIsLoadingBytes] = useState<boolean>(false);
+
   useEffect(() => {
     if (!isOpen || !data) return;
 
-    try {
-      const bytes = dataUrlToUint8Array(data);
-      setBuffer(new Uint8Array(bytes));
+    let cancelled = false;
+    const initFromBytes = (bytes: Uint8Array) => {
+      if (cancelled) return;
+      setBuffer(bytes);
       setOriginalBuffer(new Uint8Array(bytes));
-      const { text: smartText, encoding: detectedEnc } = decodeBytesSmart(bytes);
-      setEncoding(detectedEnc);
-      setTextContent(smartText);
+      // 대용량(2MB 초과) 파일을 헥스 모드로 열 때는 즉시 텍스트 전체 디코딩을 건너뛰어 지연 방지
+      if (defaultMode === 'text' || bytes.length <= 2 * 1024 * 1024) {
+        const { text: smartText, encoding: detectedEnc } = decodeBytesSmart(bytes);
+        setEncoding(detectedEnc);
+        setTextContent(smartText);
+      } else {
+        setEncoding('utf-8');
+        setTextContent('');
+      }
       setViewMode(defaultMode);
       setModifiedSet(new Set());
       setSelectedOffset(0);
@@ -184,11 +198,35 @@ export const HexEditorModal: React.FC<HexEditorModalProps> = ({
       setSearchQuery('');
       historyRef.current = [];
       historyIndexRef.current = -1;
-    } catch (err) {
-      console.error('바이너리 로드 실패:', err);
-      setErrorToast('바이너리 데이터를 불러오지 못했습니다.');
+    };
+
+    if (data.startsWith('data:')) {
+      try {
+        initFromBytes(new Uint8Array(dataUrlToUint8Array(data)));
+      } catch (err) {
+        console.error('바이너리 로드 실패:', err);
+        setErrorToast('바이너리 데이터를 불러오지 못했습니다.');
+      }
+    } else {
+      setIsLoadingBytes(true);
+      resolveBytesFromDataOrUrl(data)
+        .then((bytes) => {
+          initFromBytes(bytes);
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          console.error('대용량 바이너리 로드 실패:', err);
+          setErrorToast('바이너리 데이터를 불러오지 못했습니다.');
+        })
+        .finally(() => {
+          if (!cancelled) setIsLoadingBytes(false);
+        });
     }
-  }, [isOpen, data]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, data, defaultMode]);
 
   // 컨테이너 크기 감지
   useEffect(() => {
@@ -207,15 +245,20 @@ export const HexEditorModal: React.FC<HexEditorModalProps> = ({
   const totalBytes = buffer.length;
   const totalRows = Math.ceil(totalBytes / BYTES_PER_ROW);
 
-  // 텍스트 모드 총 라인 수
-  const totalTextLines = useMemo(() => textContent.split('\n').length, [textContent]);
+  // 텍스트 모드 총 라인 수 (헥스 모드일 때는 불필요한 split/루프 생략)
+  const totalTextLines = useMemo(
+    () => (viewMode === 'text' ? textContent.split('\n').length : 1),
+    [viewMode, textContent]
+  );
   const lineNumbersText = useMemo(() => {
+    if (viewMode !== 'text') return '';
+    const capped = Math.min(totalTextLines, 50000);
     let res = '';
-    for (let i = 1; i <= totalTextLines; i++) {
+    for (let i = 1; i <= capped; i++) {
       res += (i === 1 ? '' : '\n') + i;
     }
     return res;
-  }, [totalTextLines]);
+  }, [viewMode, totalTextLines]);
 
   // 가상 스크롤 계산 (헥스 모드)
   const { startIndex, endIndex, topPadding, bottomPadding } = useMemo(() => {
@@ -252,9 +295,18 @@ export const HexEditorModal: React.FC<HexEditorModalProps> = ({
   }, []);
 
   // 텍스트 모드로 전환
-  const switchToTextMode = (targetEncoding = encoding) => {
-    const decoded = decodeBytesToString(buffer, targetEncoding);
-    setTextContent(decoded);
+  const switchToTextMode = (targetEncoding?: 'utf-8' | 'euc-kr' | 'latin1') => {
+    if (targetEncoding) {
+      const decoded = decodeBytesToString(buffer, targetEncoding);
+      setTextContent(decoded);
+    } else if (!textContent && buffer.length > 0) {
+      const { text: smartText, encoding: detectedEnc } = decodeBytesSmart(buffer);
+      setEncoding(detectedEnc);
+      setTextContent(smartText);
+    } else {
+      const decoded = decodeBytesToString(buffer, encoding);
+      setTextContent(decoded);
+    }
     setViewMode('text');
     setTextMatchIndex(null);
   };
@@ -760,9 +812,14 @@ export const HexEditorModal: React.FC<HexEditorModalProps> = ({
         currentBytes = encodeStringToBytes(textContent, encoding);
         setBuffer(currentBytes);
       }
-      const updatedDataUrl = await uint8ArrayToDataUrl(currentBytes);
+      const resultBlob = new Blob([currentBytes as unknown as BlobPart], { type: 'application/octet-stream' });
+      const useBlobSave =
+        currentBytes.length > LARGE_ATTACHMENT_THRESHOLD_BYTES ||
+        isIdbBlobRef(data) ||
+        data.startsWith('blob:');
+      const updatedDataUrl = useBlobSave ? '' : await uint8ArrayToDataUrl(currentBytes);
       if (onSave) {
-        await onSave(updatedDataUrl);
+        await onSave(updatedDataUrl, resultBlob);
       }
       setOriginalBuffer(new Uint8Array(currentBytes));
       setModifiedSet(new Set());
@@ -777,20 +834,22 @@ export const HexEditorModal: React.FC<HexEditorModalProps> = ({
     }
   };
 
-  // 기기로 다운로드
+  // 기기로 다운로드 (Blob URL 사용으로 100MB 이상 대용량도 즉시 다운로드)
   const handleDownload = async () => {
     try {
       let currentBytes = buffer;
       if (viewMode === 'text') {
         currentBytes = encodeStringToBytes(textContent, encoding);
       }
-      const dataUrl = await uint8ArrayToDataUrl(currentBytes);
+      const blob = new Blob([currentBytes as unknown as BlobPart], { type: 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
-      link.href = dataUrl;
+      link.href = url;
       link.download = title;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 3000);
     } catch (err) {
       console.error('다운로드 생성 실패:', err);
       alert('파일을 다운로드하지 못했습니다.');
@@ -806,6 +865,11 @@ export const HexEditorModal: React.FC<HexEditorModalProps> = ({
     }
     onClose();
   };
+
+  const displayByteSize = useMemo(
+    () => (viewMode === 'text' ? new TextEncoder().encode(textContent).length : totalBytes),
+    [viewMode, textContent, totalBytes]
+  );
 
   // 현재 커서 위치의 Data Inspector 값
   const inspector: InspectorData | null = useMemo(() => {
@@ -840,7 +904,9 @@ export const HexEditorModal: React.FC<HexEditorModalProps> = ({
                   {viewMode === 'hex' ? 'UltraEdit HEX' : 'UltraEdit TEXT'}
                 </span>
                 <span className="text-xs text-slate-400 font-mono hidden sm:inline">
-                  ({(viewMode === 'text' ? new TextEncoder().encode(textContent).length : totalBytes).toLocaleString()} bytes / {((viewMode === 'text' ? new TextEncoder().encode(textContent).length : totalBytes) / 1024).toFixed(1)} KB)
+                  {isLoadingBytes
+                    ? '(불러오는 중...)'
+                    : `(${displayByteSize.toLocaleString()} bytes / ${displayByteSize >= 1024 * 1024 ? `${(displayByteSize / (1024 * 1024)).toFixed(1)} MB` : `${(displayByteSize / 1024).toFixed(1)} KB`})`}
                 </span>
                 {hasChanges && (
                   <span className="text-[11px] text-amber-400 flex items-center gap-1 font-medium">

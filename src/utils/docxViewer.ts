@@ -1,5 +1,6 @@
 import { renderAsync, type Options } from 'docx-preview';
 import * as mammoth from 'mammoth';
+import { resolveBytesFromDataOrUrl, isIdbBlobRef } from './attachmentStorage';
 import { 
   Document, 
   Packer, 
@@ -45,7 +46,14 @@ export async function renderDocxToContainer(
   container: HTMLElement,
   options?: Partial<Options>
 ): Promise<void> {
-  const arrayBuffer = dataUrlToArrayBuffer(dataOrUrl);
+  const arrayBuffer: ArrayBuffer =
+    isIdbBlobRef(dataOrUrl) || dataOrUrl.startsWith('blob:') || dataOrUrl.startsWith('http')
+      ? await resolveBytesFromDataOrUrl(dataOrUrl).then((b) => {
+          const copy = new Uint8Array(b.byteLength);
+          copy.set(b);
+          return copy.buffer;
+        })
+      : dataUrlToArrayBuffer(dataOrUrl);
   container.innerHTML = '';
 
   const defaultOpts: Partial<Options> = {
@@ -189,7 +197,14 @@ export async function extractDocxTextAndHtml(
   dataOrUrl: string
 ): Promise<{ text: string; html: string; markdown: string }> {
   try {
-    const arrayBuffer = dataUrlToArrayBuffer(dataOrUrl);
+    const arrayBuffer: ArrayBuffer =
+      isIdbBlobRef(dataOrUrl) || dataOrUrl.startsWith('blob:') || dataOrUrl.startsWith('http')
+        ? await resolveBytesFromDataOrUrl(dataOrUrl).then((b) => {
+            const copy = new Uint8Array(b.byteLength);
+            copy.set(b);
+            return copy.buffer;
+          })
+        : dataUrlToArrayBuffer(dataOrUrl);
 
     // mammoth를 사용하여 구조화된 HTML과 원문 텍스트 추출
     const [htmlResult, textResult] = await Promise.all([

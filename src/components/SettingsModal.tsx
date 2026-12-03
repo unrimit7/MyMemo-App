@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import type { GitHubConfig, Project, Note } from '../types';
 import { testGitHubConnection } from '../services/github';
-import { exportBackupData, downloadBackupBlob, parseBackupFile, type MyMemoBackupData } from '../utils/backup';
+import { exportBackupDataAsync, downloadBackupBlob, parseBackupFile, type MyMemoBackupData } from '../utils/backup';
 import { 
   X, 
   Database, 
@@ -225,16 +225,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   // 전체 백업 생성 및 다운로드
-  const handleExportBackup = () => {
+  const handleExportBackup = async () => {
     try {
       setBackupResult(null);
-      const { filename, blob, sizeKb, attachmentsCount } = exportBackupData(projects, notes, includeAttachments);
+      const { filename, blob, sizeKb, attachmentsCount, skippedLargeCount } = await exportBackupDataAsync(projects, notes, includeAttachments);
       downloadBackupBlob(blob, filename);
 
       const sizeStr = sizeKb > 1024 ? `${(sizeKb / 1024).toFixed(1)} MB` : `${sizeKb} KB`;
+      const skippedNotice = skippedLargeCount > 0 ? ` (초대용량 ${skippedLargeCount}개는 개별 저장 버튼으로 백업 필요)` : '';
       setBackupResult({
         success: true,
-        message: `백업 파일(${filename}, ${sizeStr})이 다운로드되었습니다. (메모 ${notes.length}개, 폴더 ${projects.length}개, 첨부 ${attachmentsCount}개)`,
+        message: `백업 파일(${filename}, ${sizeStr})이 다운로드되었습니다. (메모 ${notes.length}개, 폴더 ${projects.length}개, 첨부 ${attachmentsCount}개)${skippedNotice}`,
       });
     } catch (err: any) {
       setBackupResult({

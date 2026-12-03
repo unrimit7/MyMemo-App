@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import { loadPdfDocument } from './pdfViewer';
+import { isIdbBlobRef, resolveBytesFromDataOrUrl } from './attachmentStorage';
 
 export interface PptxTextRun {
   text: string;
@@ -1026,8 +1027,10 @@ async function parseSlideLayout(
 
 // PPTX 파일 파싱 (2차원 절대 좌표 및 벡터 그래픽 복원)
 export async function parsePptxPresentation(dataUrl: string): Promise<PptxPresentation> {
-  const binary = dataUrlToBinary(dataUrl);
-  const bytes = binaryToUint8Array(binary);
+  const bytes =
+    isIdbBlobRef(dataUrl) || dataUrl.startsWith('blob:') || dataUrl.startsWith('http')
+      ? await resolveBytesFromDataOrUrl(dataUrl)
+      : binaryToUint8Array(dataUrlToBinary(dataUrl));
   const zip = await JSZip.loadAsync(bytes);
 
   // 1. 슬라이드 크기 및 해상도 확인 (presentation.xml)

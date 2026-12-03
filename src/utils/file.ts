@@ -1,6 +1,7 @@
 import { compressImageToDataUrl } from './image';
 import type { AttachmentItem } from '../types';
 import { decodeBytesSmart } from './hexViewer';
+import { storeAttachmentFile } from './attachmentStorage';
 
 export interface ProcessedDroppedFile {
   title: string;
@@ -24,6 +25,38 @@ export async function fileToDataUrl(file: File): Promise<string> {
     : btoa(String.fromCharCode(...new Uint8Array(buffer)));
   const mime = file.type || 'application/octet-stream';
   return `data:${mime};base64,${base64}`;
+}
+
+async function createAttachmentNoteResult(
+  file: File,
+  opts: {
+    title: string;
+    headingIcon: string;
+    tagPrefix: string;
+    safeName: string;
+    mimeType: string;
+    noteType: ProcessedDroppedFile['type'];
+    fallbackLabel: string;
+  }
+): Promise<ProcessedDroppedFile> {
+  try {
+    const attId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const attItem = await storeAttachmentFile(file, attId, file.name, opts.mimeType);
+    return {
+      title: opts.title,
+      content: `# ${opts.headingIcon} ${opts.safeName}\n\n[${opts.tagPrefix}: ${opts.safeName}](attachment:${attId})\n\n`,
+      attachments: {
+        [attId]: attItem,
+      },
+      type: opts.noteType,
+    };
+  } catch {
+    return {
+      title: opts.title,
+      content: `${opts.fallbackLabel}: ${file.name}`,
+      type: opts.noteType,
+    };
+  }
 }
 
 // 드롭된 파일을 분석하여 마크다운 메모용 제목과 본문으로 변환 (거대한 Base64를 본문에서 숨기고 단일 줄 태그로 삽입)
@@ -63,29 +96,15 @@ export async function processFileForNote(file: File): Promise<ProcessedDroppedFi
     lowerName.endsWith('.json') ||
     (mimeType.startsWith('text/') && mimeType !== 'text/csv')
   ) {
-    try {
-      const dataUrl = await fileToDataUrl(file);
-      const attId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      return {
-        title: `[텍스트] ${safeBaseTitle}`,
-        content: `# 📄 ${safeName}\n\n[📄 텍스트: ${safeName}](attachment:${attId})\n\n`,
-        attachments: {
-          [attId]: {
-            id: attId,
-            name: fileName,
-            type: mimeType || 'text/plain',
-            data: dataUrl,
-          },
-        },
-        type: 'text',
-      };
-    } catch {
-      return {
-        title: `[텍스트] ${safeBaseTitle}`,
-        content: `텍스트 파일: ${fileName}`,
-        type: 'text',
-      };
-    }
+    return createAttachmentNoteResult(file, {
+      title: `[텍스트] ${safeBaseTitle}`,
+      headingIcon: '📄',
+      tagPrefix: '📄 텍스트',
+      safeName,
+      mimeType: mimeType || 'text/plain',
+      noteType: 'text',
+      fallbackLabel: '텍스트 파일',
+    });
   }
 
   // 2. 이미지 파일
@@ -116,182 +135,83 @@ export async function processFileForNote(file: File): Promise<ProcessedDroppedFi
   }
 
   // 3. PDF 파일
-  if (mimeType === 'application/pdf' || fileName.endsWith('.pdf')) {
-    return new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        const dataUrl = e.target?.result as string;
-        const attId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        resolve({
-          title: `[PDF] ${safeBaseTitle}`,
-          content: `# 📄 ${safeName}\n\n[📄 PDF 문서: ${safeName}](attachment:${attId})\n\n`,
-          attachments: {
-            [attId]: {
-              id: attId,
-              name: fileName,
-              type: 'application/pdf',
-              data: dataUrl,
-            },
-          },
-          type: 'pdf',
-        });
-      };
-      reader.onerror = () => {
-        resolve({
-          title: `[PDF] ${safeBaseTitle}`,
-          content: `PDF 파일: ${fileName}`,
-          type: 'pdf',
-        });
-      };
-      reader.readAsDataURL(file);
+  if (mimeType === 'application/pdf' || lowerName.endsWith('.pdf')) {
+    return createAttachmentNoteResult(file, {
+      title: `[PDF] ${safeBaseTitle}`,
+      headingIcon: '📄',
+      tagPrefix: '📄 PDF 문서',
+      safeName,
+      mimeType: 'application/pdf',
+      noteType: 'pdf',
+      fallbackLabel: 'PDF 파일',
     });
   }
 
   // 4. 한글(HWP, HWPX) 파일
-  if (
-    fileName.toLowerCase().endsWith('.hwp') ||
-    fileName.toLowerCase().endsWith('.hwpx') ||
-    mimeType.includes('hwp')
-  ) {
-    return new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        const dataUrl = e.target?.result as string;
-        const attId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        resolve({
-          title: `[한글] ${safeBaseTitle}`,
-          content: `# 📝 ${safeName}\n\n[📝 한글 문서: ${safeName}](attachment:${attId})\n\n`,
-          attachments: {
-            [attId]: {
-              id: attId,
-              name: fileName,
-              type: 'application/x-hwp',
-              data: dataUrl,
-            },
-          },
-          type: 'other',
-        });
-      };
-      reader.onerror = () => {
-        resolve({
-          title: `[한글] ${safeBaseTitle}`,
-          content: `한글 파일: ${fileName}`,
-          type: 'other',
-        });
-      };
-      reader.readAsDataURL(file);
+  if (lowerName.endsWith('.hwp') || lowerName.endsWith('.hwpx') || mimeType.includes('hwp')) {
+    return createAttachmentNoteResult(file, {
+      title: `[한글] ${safeBaseTitle}`,
+      headingIcon: '📝',
+      tagPrefix: '📝 한글 문서',
+      safeName,
+      mimeType: 'application/x-hwp',
+      noteType: 'other',
+      fallbackLabel: '한글 파일',
     });
   }
 
   // 5. 엑셀(XLSX, XLS) 및 CSV 스프레드시트 파일
   if (
-    fileName.toLowerCase().endsWith('.xlsx') ||
-    fileName.toLowerCase().endsWith('.xls') ||
-    fileName.toLowerCase().endsWith('.csv') ||
+    lowerName.endsWith('.xlsx') ||
+    lowerName.endsWith('.xls') ||
+    lowerName.endsWith('.csv') ||
     mimeType.includes('spreadsheet') ||
     mimeType === 'text/csv'
   ) {
-    return new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        const dataUrl = e.target?.result as string;
-        const attId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        resolve({
-          title: `[엑셀] ${safeBaseTitle}`,
-          content: `# 📊 ${safeName}\n\n[📊 엑셀: ${safeName}](attachment:${attId})\n\n`,
-          attachments: {
-            [attId]: {
-              id: attId,
-              name: fileName,
-              type: mimeType || (fileName.toLowerCase().endsWith('.csv') ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
-              data: dataUrl,
-            },
-          },
-          type: 'other',
-        });
-      };
-      reader.onerror = () => {
-        resolve({
-          title: `[엑셀] ${safeBaseTitle}`,
-          content: `엑셀 파일: ${fileName}`,
-          type: 'other',
-        });
-      };
-      reader.readAsDataURL(file);
+    return createAttachmentNoteResult(file, {
+      title: `[엑셀] ${safeBaseTitle}`,
+      headingIcon: '📊',
+      tagPrefix: '📊 엑셀',
+      safeName,
+      mimeType: mimeType || (lowerName.endsWith('.csv') ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
+      noteType: 'other',
+      fallbackLabel: '엑셀 파일',
     });
   }
 
   // 6. 워드(DOCX, DOC) 문서 파일
   if (
-    fileName.toLowerCase().endsWith('.docx') ||
-    fileName.toLowerCase().endsWith('.doc') ||
+    lowerName.endsWith('.docx') ||
+    lowerName.endsWith('.doc') ||
     mimeType.includes('wordprocessingml') ||
     mimeType === 'application/msword'
   ) {
-    return new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        const dataUrl = e.target?.result as string;
-        const attId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        resolve({
-          title: `[워드] ${safeBaseTitle}`,
-          content: `# 📄 ${safeName}\n\n[📄 워드: ${safeName}](attachment:${attId})\n\n`,
-          attachments: {
-            [attId]: {
-              id: attId,
-              name: fileName,
-              type: mimeType || 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-              data: dataUrl,
-            },
-          },
-          type: 'other',
-        });
-      };
-      reader.onerror = () => {
-        resolve({
-          title: `[워드] ${safeBaseTitle}`,
-          content: `워드 파일: ${fileName}`,
-          type: 'other',
-        });
-      };
-      reader.readAsDataURL(file);
+    return createAttachmentNoteResult(file, {
+      title: `[워드] ${safeBaseTitle}`,
+      headingIcon: '📄',
+      tagPrefix: '📄 워드',
+      safeName,
+      mimeType: mimeType || 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      noteType: 'other',
+      fallbackLabel: '워드 파일',
     });
   }
 
   // 7. 파워포인트(PPTX, PPT) 프레젠테이션 파일
   if (
-    fileName.toLowerCase().endsWith('.pptx') ||
-    fileName.toLowerCase().endsWith('.ppt') ||
+    lowerName.endsWith('.pptx') ||
+    lowerName.endsWith('.ppt') ||
     mimeType.includes('presentation') ||
     mimeType.includes('powerpoint')
   ) {
-    return new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        const dataUrl = e.target?.result as string;
-        const attId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        resolve({
-          title: `[PPT] ${safeBaseTitle}`,
-          content: `# 📊 ${safeName}\n\n[📊 파워포인트: ${safeName}](attachment:${attId})\n\n`,
-          attachments: {
-            [attId]: {
-              id: attId,
-              name: fileName,
-              type: mimeType || 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-              data: dataUrl,
-            },
-          },
-          type: 'other',
-        });
-      };
-      reader.onerror = () => {
-        resolve({
-          title: `[PPT] ${safeBaseTitle}`,
-          content: `파워포인트 파일: ${fileName}`,
-          type: 'other',
-        });
-      };
-      reader.readAsDataURL(file);
+    return createAttachmentNoteResult(file, {
+      title: `[PPT] ${safeBaseTitle}`,
+      headingIcon: '📊',
+      tagPrefix: '📊 파워포인트',
+      safeName,
+      mimeType: mimeType || 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      noteType: 'other',
+      fallbackLabel: '파워포인트 파일',
     });
   }
 
@@ -308,63 +228,25 @@ export async function processFileForNote(file: File): Promise<ProcessedDroppedFi
     lowerName.endsWith('.o') ||
     lowerName.endsWith('.obj')
   ) {
-    return new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        const dataUrl = e.target?.result as string;
-        const attId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        resolve({
-          title: `[바이너리] ${safeBaseTitle}`,
-          content: `# 💾 ${safeName}\n\n[💾 바이너리: ${safeName}](attachment:${attId})\n\n`,
-          attachments: {
-            [attId]: {
-              id: attId,
-              name: fileName,
-              type: mimeType || 'application/octet-stream',
-              data: dataUrl,
-            },
-          },
-          type: 'other',
-        });
-      };
-      reader.onerror = () => {
-        resolve({
-          title: `[바이너리] ${safeBaseTitle}`,
-          content: `바이너리 파일: ${fileName}`,
-          type: 'other',
-        });
-      };
-      reader.readAsDataURL(file);
+    return createAttachmentNoteResult(file, {
+      title: `[바이너리] ${safeBaseTitle}`,
+      headingIcon: '💾',
+      tagPrefix: '💾 바이너리',
+      safeName,
+      mimeType: mimeType || 'application/octet-stream',
+      noteType: 'other',
+      fallbackLabel: '바이너리 파일',
     });
   }
 
-  // 8. 기타 일반 파일 (링크 형태)
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const dataUrl = e.target?.result as string;
-      const attId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      resolve({
-        title: safeBaseTitle,
-        content: `# 📎 ${safeName}\n\n[📎 파일: ${safeName}](attachment:${attId})\n\n`,
-        attachments: {
-          [attId]: {
-            id: attId,
-            name: fileName,
-            type: mimeType || 'application/octet-stream',
-            data: dataUrl,
-          },
-        },
-        type: 'other',
-      });
-    };
-    reader.onerror = () => {
-      resolve({
-        title: baseTitle,
-        content: `파일: ${fileName}`,
-        type: 'other',
-      });
-    };
-    reader.readAsDataURL(file);
+  // 9. 기타 일반 파일 (링크 형태)
+  return createAttachmentNoteResult(file, {
+    title: safeBaseTitle,
+    headingIcon: '📎',
+    tagPrefix: '📎 파일',
+    safeName,
+    mimeType: mimeType || 'application/octet-stream',
+    noteType: 'other',
+    fallbackLabel: '파일',
   });
 }

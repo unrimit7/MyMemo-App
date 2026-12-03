@@ -3,6 +3,7 @@ import type { AttachmentItem } from '../types';
 import { PPTX_EDITING_ENABLED } from './featureFlags';
 import { invalidateAttachmentBlobUrl } from './attachment';
 import { parseExcelWorkbook, sheetRowsToMarkdownTable, invalidateExcelCache } from './excelViewer';
+import { resolveAttachmentDataUrl, saveUpdatedAttachmentRecord, isIdbBlobRef } from './attachmentStorage';
 import { extractDocxTextAndHtml, invalidateDocxCache } from './docxViewer';
 import { loadHwpDocument, extractHwpText, invalidateHwpCache } from './hwpViewer';
 import { loadPdfDocument, extractPdfText, invalidatePdfCache } from './pdfViewer';
@@ -78,7 +79,8 @@ export function importErrorMessage(kind: CardKind, err: unknown): string {
 export async function buildImportBlock(kind: CardKind, att: AttachmentItem): Promise<{ block: string; message: string }> {
   const name = att.name;
   if (kind === 'excel') {
-    const parsed = parseExcelWorkbook(att.data, att.id);
+    const resolvedData = isIdbBlobRef(att.data) ? await resolveAttachmentDataUrl(att) : att.data;
+    const parsed = parseExcelWorkbook(resolvedData, att.id);
     const firstSheet = parsed.sheetNames[0] || 'Sheet1';
     const rows = parsed.sheets[firstSheet] || [];
     const md = sheetRowsToMarkdownTable(rows);
@@ -115,7 +117,8 @@ export async function buildImportBlock(kind: CardKind, att: AttachmentItem): Pro
       message: `'${name}' 문서의 본문 텍스트(${text.length}자)를 메모에 성공적으로 가져왔습니다!`,
     };
   }
-  const { markdown, text } = await extractPptxTextAndMarkdown(att.data);
+  const resolvedPptxData = isIdbBlobRef(att.data) ? await resolveAttachmentDataUrl(att) : att.data;
+  const { markdown, text } = await extractPptxTextAndMarkdown(resolvedPptxData);
   const body = markdown || text;
   if (!body.trim()) throw new ImportEmptyError('추출할 수 있는 슬라이드 내용이 없습니다.');
   return {
@@ -141,6 +144,20 @@ export function withSavedAttachment(
 }
 
 // 보관된 원본으로 되돌린다. 원본 보관본이 없으면 null.
+export async function withSavedAttachmentAsync(
+  atts: Record<string, AttachmentItem>,
+  attId: string,
+  updatedData: Blob | string,
+  extra: Partial<AttachmentItem> = {},
+): Promise<Record<string, AttachmentItem>> {
+  const existing = atts[attId];
+  const saved = await saveUpdatedAttachmentRecord(existing, attId, updatedData, extra);
+  return {
+    ...atts,
+    [attId]: saved,
+  };
+}
+
 export function withRestoredOriginal(
   atts: Record<string, AttachmentItem>,
   attId: string,

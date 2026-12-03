@@ -1,6 +1,15 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type { Project, Note, GitHubConfig } from '../types';
 
+interface AttachmentBlobRecord {
+  id: string;
+  blob: Blob;
+  name: string;
+  type: string;
+  size: number;
+  updatedAt: string;
+}
+
 interface MyMemoDB extends DBSchema {
   projects: {
     key: string;
@@ -18,10 +27,14 @@ interface MyMemoDB extends DBSchema {
     key: string;
     value: any;
   };
+  attachment_blobs: {
+    key: string;
+    value: AttachmentBlobRecord;
+  };
 }
 
 const DB_NAME = 'MyMemo_DB';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 let dbPromise: Promise<IDBPDatabase<MyMemoDB>> | null = null;
 
@@ -39,6 +52,9 @@ export async function getDB(): Promise<IDBPDatabase<MyMemoDB>> {
         }
         if (!db.objectStoreNames.contains('settings')) {
           db.createObjectStore('settings');
+        }
+        if (!db.objectStoreNames.contains('attachment_blobs')) {
+          db.createObjectStore('attachment_blobs');
         }
       },
     });
@@ -237,11 +253,61 @@ export async function saveProject(project: Project): Promise<void> {
   await db.put('projects', project);
 }
 
+// Attachment Blob CRUD (대용량 로컬 첨부파일 바이너리 저장소)
+export async function saveAttachmentBlob(
+  attId: string,
+  blob: Blob,
+  meta?: { name?: string; type?: string }
+): Promise<void> {
+  const db = await getDB();
+  await db.put(
+    'attachment_blobs',
+    {
+      id: attId,
+      blob,
+      name: meta?.name || attId,
+      type: meta?.type || blob.type || 'application/octet-stream',
+      size: blob.size,
+      updatedAt: new Date().toISOString(),
+    },
+    attId
+  );
+}
+
+export async function getAttachmentBlob(attId: string): Promise<Blob | undefined> {
+  const db = await getDB();
+  const record = await db.get('attachment_blobs', attId);
+  return record?.blob;
+}
+
+export async function deleteAttachmentBlob(attId: string): Promise<void> {
+  const db = await getDB();
+  await db.delete('attachment_blobs', attId);
+}
+
+export async function deleteAttachmentBlobsForNote(note: Note | undefined): Promise<void> {
+  if (!note?.attachments) return;
+  const db = await getDB();
+  for (const att of Object.values(note.attachments)) {
+    if (att?.data && att.data.startsWith('idb-blob:')) {
+      const blobKey = att.data.slice('idb-blob:'.length);
+      if (blobKey) {
+        try {
+          await db.delete('attachment_blobs', blobKey);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+}
+
 export async function deleteProject(id: string): Promise<void> {
   const db = await getDB();
   // 프로젝트에 속한 메모들도 함께 삭제하거나 정리
   const notes = await db.getAllFromIndex('notes', 'by-project', id);
   for (const note of notes) {
+    await deleteAttachmentBlobsForNote(note);
     await db.delete('notes', note.id);
   }
   await db.delete('projects', id);
@@ -270,6 +336,8 @@ export async function saveNote(note: Note): Promise<void> {
 
 export async function deleteNote(id: string): Promise<void> {
   const db = await getDB();
+  const existing = await db.get('notes', id);
+  await deleteAttachmentBlobsForNote(existing);
   await db.delete('notes', id);
 }
 

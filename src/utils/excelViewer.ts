@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import ExcelJS from 'exceljs';
 import { normalizeHancellXlsx } from './univerAdapter';
+import { resolveBytesFromDataOrUrl, isIdbBlobRef } from './attachmentStorage';
 
 export interface ParsedSheetData {
   name: string;
@@ -149,10 +150,8 @@ export function dataUrlToUint8Array(dataOrUrl: string): Uint8Array {
 }
 
 export async function getBytesFromDataOrUrl(dataOrUrl: string): Promise<Uint8Array> {
-  if (dataOrUrl.startsWith('blob:') || dataOrUrl.startsWith('http:') || dataOrUrl.startsWith('https:')) {
-    const res = await fetch(dataOrUrl);
-    const buf = await res.arrayBuffer();
-    return new Uint8Array(buf);
+  if (isIdbBlobRef(dataOrUrl) || dataOrUrl.startsWith('blob:') || dataOrUrl.startsWith('http:') || dataOrUrl.startsWith('https:')) {
+    return resolveBytesFromDataOrUrl(dataOrUrl);
   }
   return dataUrlToUint8Array(dataOrUrl);
 }
@@ -1645,8 +1644,8 @@ export async function hydrateExcelInlineStyles(
       }
 
       const targetSheet = sheetName || styledWb.sheetNames[0] || 'Sheet1';
-      if (styledWb.cellStyles?.[targetSheet]) {
-        const { tableHeaderHtml, tableBodyHtml } = renderExcelTableHtml(styledWb, targetSheet, INLINE_PREVIEW_ROWS);
+      if (isIdbBlobRef(data) || styledWb.cellStyles?.[targetSheet]) {
+        const { tableHeaderHtml, tableBodyHtml, colCount, totalRows } = renderExcelTableHtml(styledWb, targetSheet, INLINE_PREVIEW_ROWS);
         const tableEl = card.querySelector<HTMLTableElement>('table');
         if (tableEl) {
           const thead = tableEl.querySelector('thead');
@@ -1657,6 +1656,9 @@ export async function hydrateExcelInlineStyles(
           if (tbody) {
             tbody.innerHTML = tableBodyHtml;
           }
+        }
+        if (isIdbBlobRef(data) && footerSpan) {
+          footerSpan.innerHTML = `전체 ${totalRows}개 행 • ${colCount}개 열 ${totalRows > INLINE_PREVIEW_ROWS ? `(상위 ${INLINE_PREVIEW_ROWS}개 행 미리보기)` : ''}`;
         }
       }
     } catch (err) {

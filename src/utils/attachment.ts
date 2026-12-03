@@ -1,7 +1,15 @@
 import type { AttachmentItem } from '../types';
 import { parseExcelWorkbook, renderExcelTableHtml, INLINE_PREVIEW_ROWS } from './excelViewer';
 import { PPTX_EDITING_ENABLED } from './featureFlags';
-import { dataUrlToUint8Array, formatHexOffset, formatByteToHex, byteToAsciiChar, decodeBytesSmart } from './hexViewer';
+import { formatHexOffset, formatByteToHex, byteToAsciiChar } from './hexViewer';
+import {
+  isIdbBlobRef,
+  getIdbBlobKey,
+  getCachedIdbBlobUrl,
+  decodeBase64Prefix,
+  decodeTextPreviewPrefix,
+  formatAttachmentSize,
+} from './attachmentStorage';
 
 // Blob URL 캐시 (대용량 Base64 문자열 반복 파싱 부하 및 메모리 낭비 방지)
 interface BlobCacheEntry {
@@ -35,6 +43,9 @@ export function invalidateAttachmentBlobUrl(attId?: string): void {
 
 export function getAttachmentBlobUrl(att: AttachmentItem): string {
   if (!att.data) return '';
+  if (isIdbBlobRef(att.data)) {
+    return getCachedIdbBlobUrl(getIdbBlobKey(att.data)) || '';
+  }
   if (att.data.startsWith('blob:') || att.data.startsWith('http')) return att.data;
   
   const currentSig = `${att.data.length}_${att.data.slice(-32)}`;
@@ -161,13 +172,28 @@ export function createAttachmentCardHtml(
     : isPptx && !displayName.toLowerCase().endsWith('.pptx') && !displayName.toLowerCase().endsWith('.ppt')
     ? `${displayName}.pptx`
     : displayName;
-  const targetUrl = (isPdf || isHwp) ? getAttachmentBlobUrl(att) : att.data;
+  const targetUrl = isIdbBlobRef(att.data)
+    ? (getAttachmentBlobUrl(att) || '#')
+    : (isPdf || isHwp || att.data.length > 1024 * 1024)
+    ? getAttachmentBlobUrl(att)
+    : att.data;
+  const downloadHref = targetUrl || '#';
+  const sizeBadgeHtml = att.size
+    ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 font-mono shrink-0">${formatAttachmentSize(att.size)}</span>`
+    : '';
 
   const toggleBtnHtml = `
       <!-- 접이식 토글로 감싸기 / 해제 버튼 -->
       <button type="button" class="att-btn-toggle px-2.5 py-1 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 hover:text-amber-200 rounded-lg text-xs font-semibold border border-amber-500/30 flex items-center gap-1 active:scale-95 transition-all cursor-pointer" data-att-id="${att.id}" data-file-name="${displayName}" title="${isInsideToggle ? '접이식 토글을 해제하고 일반 문서 카드로 복원' : '문서를 접이식 토글 상자로 접기'}">
         <span>${isInsideToggle ? '📂 접기 해제' : '📁 접기'}</span>
       </button>
+  `.trim();
+
+  const downloadBtnHtml = `
+      <!-- 다운로드 버튼 -->
+      <a href="${downloadHref}" download="${downloadName}" class="att-btn-download px-2.5 py-1 bg-slate-800 hover:bg-slate-750 text-slate-300 hover:text-white rounded-lg text-xs font-semibold border border-slate-700 flex items-center gap-1 active:scale-95 transition-all no-underline" data-att-id="${att.id}" data-file-name="${downloadName}" title="기기에 파일로 다운로드">
+        <span>⬇️ 저장</span>
+      </a>
   `.trim();
 
   if (isPptx) {
@@ -201,10 +227,7 @@ export function createAttachmentCardHtml(
 
       ${toggleBtnHtml}
 
-      <!-- 다운로드 버튼 -->
-      <a href="${att.data}" download="${downloadName}" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-750 text-slate-300 hover:text-white rounded-lg text-xs font-semibold border border-slate-700 flex items-center gap-1 active:scale-95 transition-all no-underline" title="기기에 파일로 다운로드">
-        <span>⬇️ 저장</span>
-      </a>
+      ${downloadBtnHtml}
     </div>
   </div>
 
@@ -267,10 +290,7 @@ export function createAttachmentCardHtml(
 
       ${toggleBtnHtml}
 
-      <!-- 다운로드 버튼 -->
-      <a href="${att.data}" download="${downloadName}" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-750 text-slate-300 hover:text-white rounded-lg text-xs font-semibold border border-slate-700 flex items-center gap-1 active:scale-95 transition-all no-underline" title="기기에 파일로 다운로드">
-        <span>⬇️ 저장</span>
-      </a>
+      ${downloadBtnHtml}
     </div>
   </div>
 
@@ -288,10 +308,15 @@ export function createAttachmentCardHtml(
 
   if (isExcel) {
     const isCsv = att.name.toLowerCase().endsWith('.csv') || att.type === 'text/csv';
-    const parsed = parseExcelWorkbook(att.data, att.id);
+    const isDeferredBlob = isIdbBlobRef(att.data);
+    const parsed = isDeferredBlob
+      ? { sheetNames: ['Sheet1'], sheets: { Sheet1: [] }, merges: {}, cellStyles: {}, hiddenRows: {}, hiddenCols: {}, hasDetailedStyles: false }
+      : parseExcelWorkbook(att.data, att.id);
     const sheetNames = parsed.sheetNames || ['Sheet1'];
     const firstSheet = sheetNames[0] || 'Sheet1';
-    const { tableHeaderHtml, tableBodyHtml, colCount, totalRows } = renderExcelTableHtml(parsed, firstSheet, INLINE_PREVIEW_ROWS);
+    const { tableHeaderHtml, tableBodyHtml, colCount, totalRows } = isDeferredBlob
+      ? { tableHeaderHtml: '<thead></thead>', tableBodyHtml: '<tbody><tr><td class="p-4 text-xs text-slate-500">대용량 스프레드시트를 불러오는 중입니다...</td></tr></tbody>', colCount: 0, totalRows: 0 }
+      : renderExcelTableHtml(parsed, firstSheet, INLINE_PREVIEW_ROWS);
 
     const sheetTabsHtml = sheetNames.length > 1
       ? `<div class="px-3.5 py-1.5 bg-slate-950/80 border-b border-slate-800 flex items-center gap-1.5 overflow-x-auto scrollbar-thin select-none" onwheel="if(!event.shiftKey){event.preventDefault();this.scrollLeft+=event.deltaY;}">
@@ -312,6 +337,7 @@ export function createAttachmentCardHtml(
       <span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 font-bold shrink-0 uppercase">
         ${isCsv ? 'CSV' : 'XLSX'}
       </span>
+      ${sizeBadgeHtml}
       ${sheetNames.length > 1 ? `<span class="text-[11px] text-slate-400 font-normal shrink-0 hidden sm:inline">(${sheetNames.length}개 시트)</span>` : ''}
     </div>
 
@@ -333,10 +359,7 @@ export function createAttachmentCardHtml(
 
       ${toggleBtnHtml}
 
-      <!-- 다운로드 버튼 -->
-      <a href="${att.data}" download="${displayName}" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-750 text-slate-300 hover:text-white rounded-lg text-xs font-semibold border border-slate-700 flex items-center gap-1 active:scale-95 transition-all no-underline" title="기기에 파일로 다운로드">
-        <span>⬇️ 저장</span>
-      </a>
+      ${downloadBtnHtml}
     </div>
   </div>
 
@@ -402,10 +425,7 @@ export function createAttachmentCardHtml(
 
       ${toggleBtnHtml}
 
-      <!-- 다운로드 버튼 -->
-      <a href="${targetUrl}" download="${downloadName}" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-750 text-slate-300 hover:text-white rounded-lg text-xs font-semibold border border-slate-700 flex items-center gap-1 active:scale-95 transition-all no-underline" title="기기에 파일로 다운로드">
-        <span>⬇️ 저장</span>
-      </a>
+      ${downloadBtnHtml}
     </div>
   </div>
 
@@ -456,10 +476,7 @@ export function createAttachmentCardHtml(
 
       ${toggleBtnHtml}
 
-      <!-- 다운로드 버튼 (명시적으로 저장을 원하는 경우에만) -->
-      <a href="${targetUrl}" download="${downloadName}" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-750 text-slate-300 hover:text-white rounded-lg text-xs font-semibold border border-slate-700 flex items-center gap-1 active:scale-95 transition-all no-underline" title="기기에 파일로 다운로드">
-        <span>⬇️ 저장</span>
-      </a>
+      ${downloadBtnHtml}
     </div>
   </div>
 
@@ -480,30 +497,36 @@ export function createAttachmentCardHtml(
     att.data?.startsWith('data:image/');
 
   if (isImage) {
-    return `<img src="${att.data}" alt="${cleanLabel || att.name}" class="rounded-xl max-w-full my-3 border border-slate-800 shadow-md cursor-pointer hover:opacity-95 transition-opacity" />`;
+    const imgSrc = isIdbBlobRef(att.data) ? (getAttachmentBlobUrl(att) || '') : att.data;
+    return `<img src="${imgSrc}" alt="${cleanLabel || att.name}" class="rounded-xl max-w-full my-3 border border-slate-800 shadow-md cursor-pointer hover:opacity-95 transition-opacity" />`;
   }
 
-  // 텍스트 문서 (.txt, .log, .ini 등): 상위 5행 인라인 미리보기 + 텍스트/헥스 모달 편집기 지원
+  // 텍스트 문서 (.txt, .log, .ini 등): 상위 5행 인라인 미리보기 (대용량도 앞부분 최대 12KB만 부분 디코딩)
   if (isText) {
     let previewLinesHtml = '';
     let detectedEncoding = 'UTF-8';
     try {
-      const bytes = dataUrlToUint8Array(att.data);
-      const { text, encoding: enc } = decodeBytesSmart(bytes);
-      detectedEncoding = enc.toUpperCase();
-      const rawLines = text.split(/\r?\n/).slice(0, 5);
-      previewLinesHtml = rawLines.map((line, idx) => {
-        const safeLine = line
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;') || '&nbsp;';
-        return `
+      const headSource = att.previewHeadBase64 || (!isIdbBlobRef(att.data) ? att.data : '');
+      if (headSource) {
+        const { bytes, isTruncated } = decodeBase64Prefix(headSource, 12288);
+        const { text, encoding: enc } = decodeTextPreviewPrefix(bytes, isTruncated || isIdbBlobRef(att.data));
+        detectedEncoding = enc.toUpperCase();
+        const rawLines = text.split(/\r?\n/).slice(0, 5);
+        previewLinesHtml = rawLines.map((line, idx) => {
+          const safeLine = line
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;') || '&nbsp;';
+          return `
           <div class="flex items-start text-slate-300 font-mono text-xs leading-5">
             <span class="text-indigo-400 w-8 shrink-0 select-none text-right pr-2.5 font-semibold opacity-75">${idx + 1}</span>
             <span class="truncate text-slate-200">${safeLine}</span>
           </div>
         `;
-      }).join('');
+        }).join('');
+      } else {
+        previewLinesHtml = '<div class="text-slate-500 text-xs py-2">대용량 텍스트 파일 — [📝 텍스트 편집기 열기]로 확인하세요.</div>';
+      }
     } catch {
       previewLinesHtml = '<div class="text-slate-500 text-xs py-2">텍스트 미리보기 준비 중...</div>';
     }
@@ -518,6 +541,7 @@ export function createAttachmentCardHtml(
       <span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-bold uppercase shrink-0">
         TEXT / ${detectedEncoding}
       </span>
+      ${sizeBadgeHtml}
     </div>
 
     <div class="flex items-center gap-1.5 shrink-0">
@@ -525,9 +549,7 @@ export function createAttachmentCardHtml(
         <span>📝 텍스트 편집기 열기</span>
       </button>
       ${toggleBtnHtml}
-      <a href="${att.data}" download="${displayName}" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-750 text-slate-300 hover:text-white rounded-lg text-xs font-semibold border border-slate-700 flex items-center gap-1 active:scale-95 transition-all no-underline" title="기기에 파일로 다운로드">
-        <span>⬇️ 저장</span>
-      </a>
+      ${downloadBtnHtml}
     </div>
   </div>
 
@@ -550,7 +572,8 @@ export function createAttachmentCardHtml(
   if (isBinary) {
     let previewLinesHtml = '';
     try {
-      const bytes = dataUrlToUint8Array(att.data).slice(0, 64);
+      const headSource = att.previewHeadBase64 || (!isIdbBlobRef(att.data) ? att.data : '');
+      const { bytes } = headSource ? decodeBase64Prefix(headSource, 64) : { bytes: new Uint8Array(0) };
       const rows = Math.min(4, Math.ceil(bytes.length / 16));
       const lines: string[] = [];
       for (let r = 0; r < rows; r++) {
@@ -589,7 +612,9 @@ export function createAttachmentCardHtml(
           </div>
         `);
       }
-      previewLinesHtml = lines.join('');
+      previewLinesHtml = lines.length > 0
+        ? lines.join('')
+        : '<div class="text-slate-500 text-xs py-2">대용량 바이너리 파일 — [🔍 헥스 편집기 열기]로 확인하세요.</div>';
     } catch {
       previewLinesHtml = '<div class="text-slate-500 text-xs py-2">바이너리 미리보기 준비 중...</div>';
     }
@@ -604,6 +629,7 @@ export function createAttachmentCardHtml(
       <span class="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-bold uppercase shrink-0">
         HEX / BINARY
       </span>
+      ${sizeBadgeHtml}
     </div>
 
     <div class="flex items-center gap-1.5 shrink-0">
@@ -611,9 +637,7 @@ export function createAttachmentCardHtml(
         <span>🔍 헥스 편집기 열기</span>
       </button>
       ${toggleBtnHtml}
-      <a href="${att.data}" download="${displayName}" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-750 text-slate-300 hover:text-white rounded-lg text-xs font-semibold border border-slate-700 flex items-center gap-1 active:scale-95 transition-all no-underline" title="기기에 파일로 다운로드">
-        <span>⬇️ 저장</span>
-      </a>
+      ${downloadBtnHtml}
     </div>
   </div>
 
@@ -639,13 +663,14 @@ export function createAttachmentCardHtml(
   <div class="flex items-center gap-2 truncate">
     <span class="text-lg">📎</span>
     <span class="text-xs font-medium text-slate-200 truncate">${displayName}</span>
+    ${sizeBadgeHtml}
   </div>
   <div class="flex items-center gap-1.5 shrink-0">
     <button type="button" class="hex-btn-edit px-2.5 py-1.5 bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 rounded-lg text-xs font-semibold flex items-center gap-1 active:scale-95 transition-all cursor-pointer" data-att-id="${att.id}" data-file-name="${displayName}" title="울트라에디트 스타일 16진수(HEX) 뷰어 및 바이트 직접 편집">
       <span>🔍 헥스 편집</span>
     </button>
     ${toggleBtnHtml}
-    <a href="${att.data}" download="${displayName}" class="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-lg text-xs font-semibold no-underline border border-slate-700 transition-all">
+    <a href="${downloadHref}" download="${downloadName}" class="att-btn-download px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-lg text-xs font-semibold no-underline border border-slate-700 transition-all" data-att-id="${att.id}" data-file-name="${downloadName}">
       다운로드
     </a>
   </div>

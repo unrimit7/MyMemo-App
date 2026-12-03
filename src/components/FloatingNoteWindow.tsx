@@ -20,6 +20,11 @@ import { resolveCardAction, buildImportBlock, importErrorMessage, withSavedAttac
 import { hydratePptxInlineCards } from './pptxCardHydrator';
 import { invalidateExcelCache, switchExcelInlineSheet, hydrateExcelInlineStyles } from '../utils/excelViewer';
 import {
+  hydrateAttachmentBlobUrls,
+  resolveAttachmentUrlOrData,
+  resolveAttachmentDataUrl,
+} from '../utils/attachmentStorage';
+import {
   X,
   Maximize2,
   Minimize2,
@@ -265,6 +270,22 @@ export const FloatingNoteWindow: React.FC<FloatingNoteWindowProps> = ({
       return '<p class="text-rose-400">마크다운을 렌더링할 수 없습니다.</p>';
     }
   }, [localContent, note.attachments, allNotes]);
+
+  const [blobHydrationTick, setBlobHydrationTick] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    hydrateAttachmentBlobUrls(note.attachments).then((hydrated) => {
+      if (!cancelled && hydrated) {
+        setBlobHydrationTick((t) => t + 1);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [note.attachments]);
+
+  // hydrated tick 사용 시 다운로드 링크 URL 최신화
+  void blobHydrationTick;
 
   // 모든 인라인 문서 일괄 렌더링 함수
   const renderAllInlineDocuments = () => {
@@ -561,6 +582,30 @@ export const FloatingNoteWindow: React.FC<FloatingNoteWindowProps> = ({
       return;
     }
 
+    // 대용량(idb-blob) 다운로드 링크 폴백 처리
+    const downloadBtn = target.closest<HTMLAnchorElement>('.att-btn-download');
+    if (downloadBtn) {
+      const hrefVal = downloadBtn.getAttribute('href') || '';
+      if (!hrefVal || hrefVal === '#') {
+        e.preventDefault();
+        e.stopPropagation();
+        const attId = downloadBtn.getAttribute('data-att-id');
+        const dlName = downloadBtn.getAttribute('data-file-name') || 'download';
+        const att = attId ? note.attachments?.[attId] : null;
+        if (att) {
+          resolveAttachmentUrlOrData(att).then((url) => {
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = dlName;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+          });
+        }
+        return;
+      }
+    }
+
     // 4-1. 공통 카드 동작: 가져오기(모든 형식), 워드·한글·PDF 직접 편집, PPT 크게 보기, 워드 용지 클릭
     const cardAction = resolveCardAction(target);
     if (cardAction) {
@@ -585,11 +630,17 @@ export const FloatingNoteWindow: React.FC<FloatingNoteWindowProps> = ({
               alert(importErrorMessage(cardAction.kind, err));
             });
         } else if (cardAction.action === 'edit') {
-          setActiveDocEditor({ kind: cardAction.kind as 'docx' | 'hwp' | 'pdf', data: att.data, title, attId: cardAction.attId });
+          resolveAttachmentDataUrl(att).then((resolvedData) => {
+            setActiveDocEditor({ kind: cardAction.kind as 'docx' | 'hwp' | 'pdf', data: resolvedData, title, attId: cardAction.attId });
+          });
         } else if (cardAction.kind === 'pptx') {
-          setActivePptxModal({ data: att.data, title, attId: cardAction.attId });
+          resolveAttachmentUrlOrData(att).then((resolvedData) => {
+            setActivePptxModal({ data: resolvedData, title, attId: cardAction.attId });
+          });
         } else {
-          setActiveDocxModal({ data: att.data, title });
+          resolveAttachmentDataUrl(att).then((resolvedData) => {
+            setActiveDocxModal({ data: resolvedData, title });
+          });
         }
         return;
       }
@@ -605,7 +656,9 @@ export const FloatingNoteWindow: React.FC<FloatingNoteWindowProps> = ({
       const att = attId ? note.attachments?.[attId] : null;
       if (att && att.data) {
         const curr = pdfPagesRef.current.get(attId!) || 1;
-        setActivePdfModal({ data: att.data, title, initialPage: curr });
+        resolveAttachmentUrlOrData(att).then((resolvedData) => {
+          setActivePdfModal({ data: resolvedData, title, initialPage: curr });
+        });
       }
       return;
     }
@@ -619,7 +672,9 @@ export const FloatingNoteWindow: React.FC<FloatingNoteWindowProps> = ({
       const att = attId ? note.attachments?.[attId] : null;
       if (att && att.data) {
         const curr = hwpPagesRef.current.get(attId!) || 1;
-        setActiveHwpModal({ data: att.data, title, initialPage: curr });
+        resolveAttachmentUrlOrData(att).then((resolvedData) => {
+          setActiveHwpModal({ data: resolvedData, title, initialPage: curr });
+        });
       }
       return;
     }
@@ -632,7 +687,9 @@ export const FloatingNoteWindow: React.FC<FloatingNoteWindowProps> = ({
       const title = fullscreenDocxBtn.getAttribute('data-file-name') || '워드 문서';
       const att = attId ? note.attachments?.[attId] : null;
       if (att && att.data) {
-        setActiveDocxModal({ data: att.data, title });
+        resolveAttachmentDataUrl(att).then((resolvedData) => {
+          setActiveDocxModal({ data: resolvedData, title });
+        });
       }
       return;
     }
@@ -654,10 +711,12 @@ export const FloatingNoteWindow: React.FC<FloatingNoteWindowProps> = ({
 
       if (targetAtt && targetAtt.data) {
         const resolvedAttId = targetAtt.id || attId || Object.keys(atts).find((k) => atts[k] === targetAtt) || '';
-        setActiveExcelEditorModal({
-          data: targetAtt.data,
-          title: targetAtt.name || title,
-          attId: resolvedAttId,
+        resolveAttachmentDataUrl(targetAtt).then((resolvedData) => {
+          setActiveExcelEditorModal({
+            data: resolvedData,
+            title: targetAtt.name || title,
+            attId: resolvedAttId,
+          });
         });
       }
       return;
@@ -679,7 +738,9 @@ export const FloatingNoteWindow: React.FC<FloatingNoteWindowProps> = ({
 
       if (targetAtt && targetAtt.data) {
         const resolvedAttId = targetAtt.id || attId || Object.keys(atts).find((k) => atts[k] === targetAtt) || '';
-        setActiveExcelModal({ data: targetAtt.data, title: targetAtt.name || title, attId: resolvedAttId });
+        resolveAttachmentDataUrl(targetAtt).then((resolvedData) => {
+          setActiveExcelModal({ data: resolvedData, title: targetAtt.name || title, attId: resolvedAttId });
+        });
       }
       return;
     }
@@ -703,7 +764,9 @@ export const FloatingNoteWindow: React.FC<FloatingNoteWindowProps> = ({
         });
 
       if (card && sheetName && targetAtt?.data) {
-        switchExcelInlineSheet(card, sheetName, targetAtt.data);
+        resolveAttachmentDataUrl(targetAtt).then((resolvedData) => {
+          switchExcelInlineSheet(card, sheetName, resolvedData);
+        });
       }
       return;
     }
