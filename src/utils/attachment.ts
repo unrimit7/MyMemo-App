@@ -435,7 +435,7 @@ export function createAttachmentCardHtml(
       <span class="animate-spin inline-block w-4 h-4 border-2 border-indigo-500 border-t-transparent rounded-full"></span>
       <span>한글(HWP) 문서 페이지를 렌더링하는 중입니다...</span>
     </div>
-    <div id="hwp-svg-container-${att.id}" class="hwp-svg-container rounded-lg shadow-xl bg-white p-2 md:p-4 text-slate-900 max-w-full cursor-zoom-in hidden" data-att-id="${att.id}" data-file-name="${displayName}" title="클릭하면 전면 뷰어로 크게 볼 수 있습니다."></div>
+    <div id="hwp-svg-container-${att.id}" class="hwp-svg-container rounded-lg shadow-xl bg-white p-2 md:p-4 text-slate-900 max-w-full cursor-zoom-in hidden [&>svg]:max-w-full [&>svg]:h-auto [&>svg]:block" data-att-id="${att.id}" data-file-name="${displayName}" title="클릭하면 전면 뷰어로 크게 볼 수 있습니다."></div>
   </div>
 </div>
     `.trim();

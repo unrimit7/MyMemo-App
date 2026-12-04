@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { X, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Download, FileText, Check, RotateCw, Edit3 } from 'lucide-react';
-import { loadHwpDocument, renderHwpPageToSvg, extractHwpText, rotateSvg } from '../utils/hwpViewer';
+import { loadHwpDocument, renderHwpPageToSvg, extractHwpText, rotateSvg, getSvgViewBoxSize } from '../utils/hwpViewer';
 import type { HwpDocument } from '@rhwp/core';
 import { useFloatingWindow } from './useFloatingWindow';
 import { useWheelPageNavigation } from '../hooks/useWheelPageNavigation';
@@ -308,9 +308,12 @@ export const HwpViewerModal: React.FC<HwpViewerModalProps> = ({
     });
   };
 
-  // 화면 폭에 비례한 기준 너비 및 줌 배율 적용 너비 (화면 폭 제한 없이 줌만큼 실제로 무한 확장)
+  // 화면 폭에 비례한 기준 너비 및 줌 배율 적용 너비 (가로 방향 페이지는 폭 한도를 넓혀 꽉 차게 표시)
   const containerWidth = containerRef.current?.clientWidth || window.innerWidth;
-  const baseWidth = Math.min(Math.max(260, containerWidth - 32), 850);
+  const svgDims = getSvgViewBoxSize(svgHtml);
+  const isLandscapePage = Boolean(svgDims && svgDims.width > svgDims.height);
+  const maxBaseWidth = isLandscapePage ? 1120 : 850;
+  const baseWidth = Math.min(Math.max(260, containerWidth - 32), maxBaseWidth);
   const targetWidth = Math.round(baseWidth * zoom);
 
   return (

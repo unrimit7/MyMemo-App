@@ -120,12 +120,63 @@ export async function loadHwpDocument(dataOrUrl: string, cacheKey?: string): Pro
   return doc;
 }
 
+let svgScopeCounter = 0;
+
+/**
+ * 한 HTML 문서 안에 여러 SVG(본문 인라인 HWP 뷰어, 전면 모달, PDF 인쇄 등)가 동시에 존재할 때
+ * `@rhwp/core`가 생성하는 동일한 ID(`body-clip-52`, `cell-clip-*` 등)가 서로 충돌하여
+ * 가로 페이지가 이전 세로 페이지의 clipPath로 잘리는 현상을 방지하기 위해 모든 ID를 고유화합니다.
+ */
+export function scopeSvgIds(svgStr: string): string {
+  if (!svgStr) return svgStr;
+  const idSet = new Set<string>();
+  const idAttrRegex = /\bid=(["'])([^"']+)\1/g;
+  let match: RegExpExecArray | null;
+  while ((match = idAttrRegex.exec(svgStr)) !== null) {
+    if (match[2]) idSet.add(match[2]);
+  }
+  if (idSet.size === 0) return svgStr;
+
+  const prefix = `rhwp_${++svgScopeCounter}_`;
+  return svgStr
+    .replace(/\bid=(["'])([^"']+)\1/g, (full, quote, id) =>
+      idSet.has(id) ? `id=${quote}${prefix}${id}${quote}` : full
+    )
+    .replace(/url\((["']?)#([^)"']+)\1\)/g, (full, quote, id) =>
+      idSet.has(id) ? `url(${quote}#${prefix}${id}${quote})` : full
+    )
+    .replace(/(\b(?:xlink:)?href=)(["'])#([^"']+)\2/g, (full, attr, quote, id) =>
+      idSet.has(id) ? `${attr}${quote}#${prefix}${id}${quote}` : full
+    );
+}
+
+/**
+ * SVG viewBox 또는 width/height 속성에서 원본 크기(가로/세로)를 추출합니다.
+ */
+export function getSvgViewBoxSize(svgStr: string): { width: number; height: number } | null {
+  if (!svgStr) return null;
+  const vbMatch = svgStr.match(/viewBox=["']\s*[-\d.]+\s+[-\d.]+\s+([\d.]+)\s+([\d.]+)\s*["']/i);
+  if (vbMatch) {
+    const width = parseFloat(vbMatch[1]);
+    const height = parseFloat(vbMatch[2]);
+    if (width > 0 && height > 0) return { width, height };
+  }
+  const wMatch = svgStr.match(/\bwidth=["']([\d.]+)/i);
+  const hMatch = svgStr.match(/\bheight=["']([\d.]+)/i);
+  if (wMatch && hMatch) {
+    const width = parseFloat(wMatch[1]);
+    const height = parseFloat(hMatch[1]);
+    if (width > 0 && height > 0) return { width, height };
+  }
+  return null;
+}
+
 /**
  * HWP 문서의 특정 페이지를 SVG 문자열로 렌더링합니다.
  */
 export function renderHwpPageToSvg(doc: HwpDocument, pageIndex: number): string {
   try {
-    return doc.renderPageSvg(pageIndex);
+    return scopeSvgIds(doc.renderPageSvg(pageIndex));
   } catch (err) {
     console.error('HWP 페이지 SVG 렌더링 실패:', err);
     throw err;
