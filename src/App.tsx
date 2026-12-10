@@ -265,6 +265,7 @@ export function App() {
   });
 
   const autoSyncTimerRef = useRef<any>(null);
+  const attachmentEditPendingRef = useRef(false);
   const isSyncingRef = useRef(false);
 
   useEffect(() => {
@@ -324,12 +325,17 @@ export function App() {
       crossTabSync.broadcastChange('sync_complete');
 
       if (summary.blocked && summary.blocked.length > 0) {
-        setSyncToast(`⚠️ 동기화 차단 (100MB 초과): ${summary.blocked[0]}`);
+        setSyncToast(`⚠️ 동기화 차단: ${summary.blocked[0]}`);
       } else if (summary.warnings && summary.warnings.length > 0) {
-        setSyncToast(`⚠️ 대용량 메모 경고: ${summary.warnings[0]}`);
+        setSyncToast(`⚠️ 동기화 안내: ${summary.warnings[0]}`);
       } else if (!silent) {
+        const sentBytes = summary.uploadedBytes || 0;
+        const sentLabel =
+          sentBytes >= 1024 * 1024
+            ? `${(sentBytes / (1024 * 1024)).toFixed(1)}MB`
+            : `${Math.max(sentBytes > 0 ? 1 : 0, Math.round(sentBytes / 1024))}KB`;
         setSyncToast(
-          `동기화 완료! (업로드: ${summary.uploaded}, 다운로드: ${summary.downloaded}, 로컬보호: ${summary.skippedLocalOnly})`
+          `동기화 완료! (업로드: ${summary.uploaded}, 다운로드: ${summary.downloaded}, 로컬보호: ${summary.skippedLocalOnly}, 전송: ${sentLabel})`
         );
       } else if (summary.uploaded > 0 || summary.downloaded > 0) {
         setSyncToast(`자동 동기화 완료: 최신 메모를 가져왔습니다.`);
@@ -1385,14 +1391,26 @@ export function App() {
     setNotes((prev) => prev.map((n) => (n.id === updatedNote.id ? updatedNote : n)));
     crossTabSync.broadcastChange('notes');
 
-    // autoSync 설정이 true로 켜져 있는 경우에만 3.5초 뒤 자동 업로드
+    // autoSync 설정이 true로 켜져 있는 경우에만 자동 업로드
+    // - 글자 수정: 입력이 멈춘 뒤 3.5초 후 (메모 .md만 올라가므로 가벼움)
+    // - 첨부파일 내용 수정(엑셀/PDF 등 편집기 저장): 편집을 이어가는 동안 매번 큰 파일을 올리지 않도록 마지막 저장 후 60초 뒤
     if (!isLocalOnlyNow && gitHubConfig?.isConnected && gitHubConfig.autoSync) {
+      const attachmentDataChanged =
+        updated.attachments !== undefined &&
+        Object.entries(updated.attachments || {}).some(
+          ([id, att]) => targetNote.attachments?.[id] && targetNote.attachments[id].data !== att?.data
+        );
+      if (attachmentDataChanged) {
+        attachmentEditPendingRef.current = true;
+      }
       if (autoSyncTimerRef.current) {
         clearTimeout(autoSyncTimerRef.current);
       }
+      const delay = attachmentEditPendingRef.current ? 60000 : 3500;
       autoSyncTimerRef.current = setTimeout(() => {
+        attachmentEditPendingRef.current = false;
         runSync(true);
-      }, 3500);
+      }, delay);
     }
   };
 
@@ -1622,6 +1640,27 @@ export function App() {
   }, [runSync]);
 
   // 설정 저장 핸들러
+  // 예전 방식(첨부 내장)으로 GitHub에 올라간 메모를 새 방식(첨부 분리)으로 일괄 변환: 대기 상태로 표시 후 동기화 1회 (커밋 1개)
+  const handleConvertAttachmentsFormat = async (): Promise<number> => {
+    const targets = notes.filter(
+      (n) =>
+        !n.isLocalOnly &&
+        n.syncStatus !== 'local_only' &&
+        n.githubFormat !== 2 &&
+        n.attachments &&
+        Object.keys(n.attachments).length > 0
+    );
+    for (const n of targets) {
+      await saveNote({ ...n, syncStatus: 'pending' });
+    }
+    if (targets.length > 0) {
+      const ids = new Set(targets.map((t) => t.id));
+      setNotes((prev) => prev.map((n) => (ids.has(n.id) ? { ...n, syncStatus: 'pending' } : n)));
+      await runSync(false);
+    }
+    return targets.length;
+  };
+
   const handleSaveConfig = async (newConfig: GitHubConfig) => {
     await saveGitHubConfig(newConfig);
     setGitHubConfig(newConfig);
@@ -1891,6 +1930,7 @@ export function App() {
         onCreateGuideNote={handleCreateOrOpenGuideNote}
         calendarModalPreview={calendarModalPreview}
         onToggleCalendarModalPreview={handleToggleCalendarModalPreview}
+        onConvertAttachmentsFormat={handleConvertAttachmentsFormat}
       />
 
       {/* 캘린더 메모 미리보기/편집 전용 팝업 창 (모달) */}

@@ -44,6 +44,7 @@ interface SettingsModalProps {
   onCreateGuideNote?: () => void;
   calendarModalPreview?: boolean;
   onToggleCalendarModalPreview?: (enabled: boolean) => void;
+  onConvertAttachmentsFormat?: () => Promise<number>;
 }
 
 const RHWP_FONT_FILES = [
@@ -105,6 +106,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onCreateGuideNote,
   calendarModalPreview = true,
   onToggleCalendarModalPreview,
+  onConvertAttachmentsFormat,
 }) => {
   const [owner, setOwner] = useState('');
   const [repo, setRepo] = useState('');
@@ -113,6 +115,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [notesDir, setNotesDir] = useState('notes');
   const [autoSync, setAutoSync] = useState(false);
   const [syncOnStartup, setSyncOnStartup] = useState(false);
+  const [isConvertingAtts, setIsConvertingAtts] = useState(false);
+  const [convertAttsResult, setConvertAttsResult] = useState<string | null>(null);
 
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
@@ -898,12 +902,49 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </label>
               <p className="text-[11px] text-slate-400 leading-relaxed pl-6">
                 {autoSync ? (
-                  <span className="text-amber-400 font-medium">⚡ 작성 중 3.5초 후 자동으로 GitHub에 커밋 및 업로드됩니다.</span>
+                  <span className="text-amber-400 font-medium">⚡ 작성 중 3.5초 후 자동으로 GitHub에 업로드됩니다. (첨부파일 편집은 마지막 저장 60초 후)</span>
                 ) : (
                   <span className="text-indigo-300 font-medium">🛡️ <strong>수동 동기화 모드 (여러 사람 협업 시 강력 권장)</strong>: 평소에는 로컬에 저장되고, <strong>[동기화]</strong> 버튼이나 Ctrl+S를 누를 때만 GitHub에 안전하게 반영합니다.</span>
                 )}
               </p>
             </div>
+
+            {onConvertAttachmentsFormat && (
+              <>
+                <div className="h-[1px] bg-slate-800/80" />
+                <div className="space-y-1.5">
+                  <div className="text-xs font-bold text-slate-200">첨부파일 저장 방식 일괄 변환</div>
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    예전 방식(첨부가 메모 파일 안에 들어있음)으로 올라간 메모들을 새 방식(첨부를 별도 파일로 한 번만 저장)으로 한 번에 바꿉니다.
+                    변환하지 않아도 각 메모는 다음에 수정할 때 자동으로 새 방식으로 바뀝니다.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={isConvertingAtts || !config?.isConnected}
+                    onClick={async () => {
+                      setIsConvertingAtts(true);
+                      setConvertAttsResult(null);
+                      try {
+                        const count = await onConvertAttachmentsFormat();
+                        setConvertAttsResult(
+                          count > 0
+                            ? `✅ 메모 ${count}개를 새 방식으로 변환하도록 동기화를 시작했습니다.`
+                            : '변환할 메모가 없습니다. 이미 모두 새 방식입니다.'
+                        );
+                      } catch (e: any) {
+                        setConvertAttsResult(`변환 실패: ${e?.message || e}`);
+                      } finally {
+                        setIsConvertingAtts(false);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600/80 hover:bg-indigo-500 text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    {isConvertingAtts ? '변환 중...' : '지금 전체 변환'}
+                  </button>
+                  {convertAttsResult && <p className="text-[11px] text-slate-300">{convertAttsResult}</p>}
+                </div>
+              </>
+            )}
           </div>
 
           {/* 캘린더 동작 설정 */}
