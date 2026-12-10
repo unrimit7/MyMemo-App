@@ -6,7 +6,7 @@ import {
   isIdbBlobRef,
   resolveBytesFromDataOrUrl,
 } from '../utils/attachmentStorage';
-import { GitBatch, NonFastForwardError, getRemoteHead } from './gitBatch';
+import { GitBatch, NonFastForwardError, getRemoteHead, replaceHistoryWithSnapshot } from './gitBatch';
 import {
   ATTACHMENTS_DIR,
   DEVICE_ONLY_ATTACHMENT_BYTES,
@@ -90,6 +90,47 @@ export async function testGitHubConnection(config: GitHubConfig): Promise<{ succ
   } catch (error: any) {
     return { success: false, message: `네트워크 오류: ${error.message}` };
   }
+}
+
+// 저장소 용량 조회 (GitHub 집계값, KB 단위. GitHub가 늦게 갱신할 수 있음)
+export async function getGitHubRepoSizeKb(config: GitHubConfig): Promise<number> {
+  const res = await fetch(`https://api.github.com/repos/${config.owner}/${config.repo}`, {
+    headers: getHeaders(config.token),
+  });
+  if (!res.ok) {
+    throw new Error(`저장소 정보 조회 실패 (${res.status})`);
+  }
+  const data = await res.json();
+  return typeof data.size === 'number' ? data.size : 0;
+}
+
+/**
+ * 저장소 기록 비우기 (되돌릴 수 없음)
+ * 1) 먼저 일반 동기화를 실행해 이 기기의 변경을 모두 올리고 안 쓰는 첨부를 정리
+ * 2) 현재 파일들만 담은 부모 없는 커밋으로 브랜치를 강제 교체 → 예전 버전 기록 제거
+ * 다른 기기는 메모 파일 내용이 같으므로 다시 받거나 충돌 처리 없이 그대로 계속 동기화됩니다.
+ */
+export async function resetGitHubHistory(config: GitHubConfig): Promise<{ summary: SyncSummary; commitSha: string }> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const summary = await syncWithGitHub(config);
+    if (summary.blocked && summary.blocked.length > 0) {
+      throw new Error(`동기화되지 않은 메모가 있어 기록 비우기를 중단했습니다: ${summary.blocked[0]}`);
+    }
+    const head = await getRemoteHead(config);
+    if (!head) throw new Error('원격 저장소 브랜치를 찾지 못했습니다.');
+    try {
+      const commitSha = await replaceHistoryWithSnapshot(
+        config,
+        head,
+        `MyMemo: 저장소 기록 정리 (${new Date().toISOString().slice(0, 10)} 기준 현재 메모와 첨부만 보관)`
+      );
+      return { summary, commitSha };
+    } catch (err) {
+      if (err instanceof NonFastForwardError && attempt === 0) continue;
+      throw err;
+    }
+  }
+  throw new Error('다른 기기의 동기화와 겹쳐 기록 비우기를 완료하지 못했습니다. 잠시 후 다시 시도해 주세요.');
 }
 
 // 폴더 ID로부터 전체 계층 경로 구하기

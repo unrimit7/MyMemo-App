@@ -172,3 +172,32 @@ export class GitBatch {
     return { blobShas, commitSha: commit.data.sha };
   }
 }
+
+/**
+ * 저장소 기록 비우기: 현재 브랜치의 파일 트리(현재 메모와 첨부)만 담은 '부모 없는 커밋'을 만들고 브랜치를 그것으로 강제 교체합니다.
+ * 파일 내용(blob)과 경로는 그대로라 다른 기기의 메모 SHA 비교에 영향이 없습니다.
+ * 직전에 다른 기기가 커밋했다면(브랜치가 바뀌었다면) 그 내용을 지우지 않도록 중단합니다.
+ */
+export async function replaceHistoryWithSnapshot(config: GitHubConfig, expectedHead: RemoteHead, message: string): Promise<string> {
+  const commit = await apiJson(config, 'POST', '/git/commits', {
+    message,
+    tree: expectedHead.treeSha,
+    parents: [],
+  });
+  if (!commit.ok || !commit.data?.sha) {
+    throw new Error(`정리 커밋 생성 실패 (${commit.status}): ${commit.data?.message || ''}`);
+  }
+  const latest = await getRemoteHead(config);
+  if (!latest || latest.commitSha !== expectedHead.commitSha) {
+    throw new NonFastForwardError();
+  }
+  const branch = config.branch || 'main';
+  const ref = await apiJson(config, 'PATCH', `/git/refs/heads/${encodeURIComponent(branch)}`, {
+    sha: commit.data.sha,
+    force: true,
+  });
+  if (!ref.ok) {
+    throw new Error(`브랜치 교체 실패 (${ref.status}): ${ref.data?.message || ''}`);
+  }
+  return commit.data.sha;
+}

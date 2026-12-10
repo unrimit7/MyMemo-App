@@ -39,7 +39,7 @@ vi.mock('../src/services/db', () => ({
   getGitHubConfig: async () => mem.config,
 }));
 
-import { syncWithGitHub, serializeNoteToMarkdown, parseMarkdownToNote } from '../src/services/github';
+import { syncWithGitHub, serializeNoteToMarkdown, parseMarkdownToNote, resetGitHubHistory } from '../src/services/github';
 import { resolveBytesFromDataOrUrl } from '../src/utils/attachmentStorage';
 
 // ---- 가짜 GitHub (Git Data API + Contents API 일부) ----
@@ -137,7 +137,7 @@ async function fakeFetch(input: any, init?: any): Promise<Response> {
   }
   if (method === 'PATCH' && path === '/git/refs/heads/main') {
     const c = repo.commits.get(body.sha)!;
-    if (c.parent !== repo.head) return json({ message: 'Update is not a fast forward' }, 422);
+    if (!body.force && c.parent !== repo.head) return json({ message: 'Update is not a fast forward' }, 422);
     repo.head = body.sha;
     repo.commitCount++;
     return json({ object: { sha: body.sha } });
@@ -411,5 +411,40 @@ describe('GitHub 동기화 v2: 첨부 분리 + 커밋 1개', () => {
     expect(mem.notes.get('note-iiiiii').syncStatus).toBe('synced');
     expect(headTree().has('notes/other.md')).toBe(true);
     expect(mem.notes.has('note-zzzzzz')).toBe(true);
+  });
+
+  it('기록 비우기: 동기화 후 현재 파일만 담은 부모 없는 커밋으로 교체되고, 다른 기기는 충돌 없이 이어서 동기화한다', async () => {
+    const pdf = bigPdfDataUrl(40_000);
+    mem.notes.set('note-jjjjjj', makeNote('note-jjjjjj', 'v1', {
+      'att-1': { id: 'att-1', name: 'a.pdf', type: 'application/pdf', data: pdf, size: 40_000 },
+    }));
+    await syncWithGitHub(config);
+    // 두 번째 기기 상태 만들기
+    const otherDevice = new Map(Array.from(mem.notes.entries()).map(([k, v]) => [k, structuredClone(v)]));
+
+    // 이 기기에서 수정 후(아직 안 올림) 기록 비우기
+    const n = mem.notes.get('note-jjjjjj');
+    mem.notes.set('note-jjjjjj', { ...n, content: 'v2', syncStatus: 'pending', updatedAt: new Date(Date.now() + 3000).toISOString() });
+    const treeBefore = new Map(headTree());
+    const { commitSha } = await resetGitHubHistory(config);
+
+    const c = repo.commits.get(repo.head!)!;
+    expect(repo.head).toBe(commitSha);
+    expect(c.parent).toBeUndefined();
+    expect(fileText(Array.from(headTree().keys()).find((p) => p.endsWith('.md'))!)).toContain('v2');
+    expect(Array.from(headTree().keys()).filter((p) => p.startsWith('attachments/')).length).toBe(1);
+    expect(headTree().size).toBe(treeBefore.size);
+    expect(mem.notes.get('note-jjjjjj').syncStatus).toBe('synced');
+
+    // 다른 기기: 예전 기록 기준 상태에서 동기화해도 손실/충돌 없이 최신 내용 수신 (자기 수정도 올라감)
+    mem.notes.clear();
+    for (const [k, v] of otherDevice) mem.notes.set(k, v);
+    mem.notes.set('note-kkkkkk', makeNote('note-kkkkkk', '다른 기기 새 메모'));
+    const s2 = await syncWithGitHub(config);
+    expect(s2.downloaded).toBe(1);
+    expect(s2.uploaded).toBe(1);
+    expect(mem.notes.get('note-jjjjjj').content).toBe('v2');
+    expect(mem.notes.get('note-jjjjjj').attachments['att-1'].data).toBe(pdf);
+    expect(repo.commits.get(repo.head!)!.parent).toBe(commitSha);
   });
 });

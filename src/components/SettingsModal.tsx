@@ -45,6 +45,8 @@ interface SettingsModalProps {
   calendarModalPreview?: boolean;
   onToggleCalendarModalPreview?: (enabled: boolean) => void;
   onConvertAttachmentsFormat?: () => Promise<number>;
+  onResetGitHubHistory?: () => Promise<string>;
+  onGetRepoSizeKb?: () => Promise<number>;
 }
 
 const RHWP_FONT_FILES = [
@@ -107,6 +109,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   calendarModalPreview = true,
   onToggleCalendarModalPreview,
   onConvertAttachmentsFormat,
+  onResetGitHubHistory,
+  onGetRepoSizeKb,
 }) => {
   const [owner, setOwner] = useState('');
   const [repo, setRepo] = useState('');
@@ -117,6 +121,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [syncOnStartup, setSyncOnStartup] = useState(false);
   const [isConvertingAtts, setIsConvertingAtts] = useState(false);
   const [convertAttsResult, setConvertAttsResult] = useState<string | null>(null);
+  const [repoSizeKb, setRepoSizeKb] = useState<number | null>(null);
+  const [repoSizeError, setRepoSizeError] = useState<string | null>(null);
+  const [isLoadingRepoSize, setIsLoadingRepoSize] = useState(false);
+  const [resetConfirmText, setResetConfirmText] = useState('');
+  const [isResettingHistory, setIsResettingHistory] = useState(false);
+  const [resetHistoryResult, setResetHistoryResult] = useState<{ success: boolean; message: string } | null>(null);
+
+  const loadRepoSize = async () => {
+    if (!onGetRepoSizeKb) return;
+    setIsLoadingRepoSize(true);
+    setRepoSizeError(null);
+    try {
+      setRepoSizeKb(await onGetRepoSizeKb());
+    } catch (e: any) {
+      setRepoSizeError(e?.message || String(e));
+    } finally {
+      setIsLoadingRepoSize(false);
+    }
+  };
 
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
@@ -908,6 +931,88 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 )}
               </p>
             </div>
+
+            {onGetRepoSizeKb && (
+              <>
+                <div className="h-[1px] bg-slate-800/80" />
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-200">
+                    <span>GitHub 저장소 용량</span>
+                    <span className="font-mono text-indigo-300" data-testid="repo-size">
+                      {repoSizeKb === null
+                        ? '-'
+                        : repoSizeKb >= 1024
+                          ? `${(repoSizeKb / 1024).toFixed(1)} MB`
+                          : `${repoSizeKb} KB`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={loadRepoSize}
+                      disabled={isLoadingRepoSize}
+                      className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-50 cursor-pointer"
+                    >
+                      {isLoadingRepoSize ? '확인 중...' : '용량 확인'}
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    예전 버전 기록까지 포함한 전체 용량입니다. GitHub가 늦게 집계하므로 실제와 차이가 날 수 있습니다. GitHub는 1GB 이하를 권장합니다.
+                  </p>
+                  {repoSizeError && <p className="text-[11px] text-rose-300">{repoSizeError}</p>}
+                </div>
+              </>
+            )}
+
+            {onResetGitHubHistory && (
+              <>
+                <div className="h-[1px] bg-slate-800/80" />
+                <div className="space-y-1.5 p-3 rounded-lg border border-rose-500/30 bg-rose-500/5">
+                  <div className="text-xs font-bold text-rose-300">저장소 기록 비우기 (되돌릴 수 없음)</div>
+                  <p className="text-[11px] text-slate-300 leading-relaxed">
+                    먼저 동기화를 한 번 실행한 뒤, GitHub에 지금 있는 메모와 첨부만 남기고 예전 버전 기록을 모두 지웁니다.
+                    지금 메모는 그대로이지만, GitHub에서 예전 버전으로 되돌리는 것은 더 이상 할 수 없습니다. 1년에 한 번 정도, 용량이 커졌을 때만 사용하세요.
+                  </p>
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    다른 기기는 다시 받을 필요 없이 그대로 동기화됩니다. 다른 기기에서 아직 동기화하지 않은 수정이 있어도 사라지지 않고 다음 동기화 때 올라갑니다.
+                    GitHub에 표시되는 용량은 줄어드는 데 며칠 걸릴 수 있습니다.
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={resetConfirmText}
+                      onChange={(e) => setResetConfirmText(e.target.value)}
+                      placeholder="'기록 삭제'라고 입력"
+                      className="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1 text-slate-200 text-xs focus:outline-none focus:border-rose-500"
+                    />
+                    <button
+                      type="button"
+                      disabled={resetConfirmText.trim() !== '기록 삭제' || isResettingHistory || !config?.isConnected}
+                      onClick={async () => {
+                        setIsResettingHistory(true);
+                        setResetHistoryResult(null);
+                        try {
+                          const message = await onResetGitHubHistory();
+                          setResetHistoryResult({ success: true, message });
+                          setResetConfirmText('');
+                          if (onGetRepoSizeKb) loadRepoSize();
+                        } catch (e: any) {
+                          setResetHistoryResult({ success: false, message: `기록 비우기 실패: ${e?.message || e}` });
+                        } finally {
+                          setIsResettingHistory(false);
+                        }
+                      }}
+                      className="px-3 py-1 rounded-lg text-xs font-semibold bg-rose-600/80 hover:bg-rose-500 text-white disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      {isResettingHistory ? '정리 중...' : '기록 비우기'}
+                    </button>
+                  </div>
+                  {resetHistoryResult && (
+                    <p className={`text-[11px] ${resetHistoryResult.success ? 'text-emerald-300' : 'text-rose-300'}`}>
+                      {resetHistoryResult.message}
+                    </p>
+                  )}
+                </div>
+              </>
+            )}
 
             {onConvertAttachmentsFormat && (
               <>

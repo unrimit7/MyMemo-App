@@ -15,7 +15,7 @@ import {
   trackDeletedProject,
   requestPersistentStorage
 } from './services/db';
-import { syncWithGitHub, getProjectFolderPath } from './services/github';
+import { syncWithGitHub, getProjectFolderPath, resetGitHubHistory, getGitHubRepoSizeKb } from './services/github';
 import { Sidebar } from './components/Sidebar';
 import { NoteList } from './components/NoteList';
 import { NoteEditor } from './components/NoteEditor';
@@ -1661,6 +1661,32 @@ export function App() {
     return targets.length;
   };
 
+  // 저장소 기록 비우기 (되돌릴 수 없음): 동기화 후 현재 파일만 남기고 예전 기록 제거
+  const handleResetGitHubHistory = async (): Promise<string> => {
+    if (!gitHubConfig || !gitHubConfig.isConnected) {
+      throw new Error('GitHub 연결 후 사용할 수 있습니다.');
+    }
+    if (isSyncingRef.current || !crossTabSync.acquireSyncLock()) {
+      throw new Error('다른 동기화가 진행 중입니다. 잠시 후 다시 시도해 주세요.');
+    }
+    isSyncingRef.current = true;
+    setIsSyncing(true);
+    try {
+      const { summary } = await resetGitHubHistory(gitHubConfig);
+      setNotes(await getAllNotes());
+      setProjects(await getAllProjects());
+      const updatedConfig = { ...gitHubConfig, lastSyncedAt: summary.timestamp };
+      await saveGitHubConfig(updatedConfig);
+      setGitHubConfig(updatedConfig);
+      crossTabSync.broadcastChange('sync_complete');
+      return '저장소 기록을 비웠습니다. 현재 메모와 첨부만 남았습니다. GitHub에 표시되는 용량은 줄어드는 데 며칠 걸릴 수 있습니다.';
+    } finally {
+      crossTabSync.releaseSyncLock();
+      isSyncingRef.current = false;
+      setIsSyncing(false);
+    }
+  };
+
   const handleSaveConfig = async (newConfig: GitHubConfig) => {
     await saveGitHubConfig(newConfig);
     setGitHubConfig(newConfig);
@@ -1931,6 +1957,8 @@ export function App() {
         calendarModalPreview={calendarModalPreview}
         onToggleCalendarModalPreview={handleToggleCalendarModalPreview}
         onConvertAttachmentsFormat={handleConvertAttachmentsFormat}
+        onResetGitHubHistory={handleResetGitHubHistory}
+        onGetRepoSizeKb={gitHubConfig?.isConnected ? () => getGitHubRepoSizeKb(gitHubConfig) : undefined}
       />
 
       {/* 캘린더 메모 미리보기/편집 전용 팝업 창 (모달) */}
