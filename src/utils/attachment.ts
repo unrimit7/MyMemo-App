@@ -94,6 +94,12 @@ export function createAttachmentCardHtml(
   labelText: string = '',
   isInsideToggle: boolean = false
 ): string {
+  // 90MB 이상이라 원본 기기에만 보관된 첨부: 이 기기에는 내용이 없으므로 안내 카드만 표시
+  if (att.deviceOnly && !att.data) {
+    const safeName = String(att.name || '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+    const sizeLabel = att.size ? ` · ${formatAttachmentSize(att.size)}` : '';
+    return `<div class="attachment-card my-2 p-3 rounded-xl border border-amber-500/30 bg-amber-500/5 text-xs text-amber-200" contenteditable="false" data-att-id="${att.id}">📦 ${safeName}${sizeLabel}<br/><span class="text-amber-300/80">용량이 커서 원본을 올린 기기에만 보관된 첨부파일입니다.</span></div>`;
+  }
   const isPdf =
     att.type === 'application/pdf' ||
     att.name.toLowerCase().endsWith('.pdf') ||

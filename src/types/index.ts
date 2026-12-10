@@ -21,6 +21,9 @@ export interface AttachmentItem {
   originalData?: string; // 최초 웹 수정 전 원본 백업 데이터 URL
   originalDate?: string; // 최초 백업 일시 (ISO 문자열)
   editorEngine?: 'exceljs' | 'sheetjs' | 'superdoc' | 'legacy'; // 선호 편집/저장 엔진 (엑셀: exceljs | 워드: superdoc)
+  blobRef?: string; // [GitHub 파일 전용] 첨부 원본의 SHA-256 해시 (attachments/ 폴더의 별도 파일 참조)
+  blobPath?: string; // GitHub 저장소에서 이 첨부를 담은 파일 경로 (미사용 첨부 정리 판단용, 업로드 시 항상 다시 계산)
+  deviceOnly?: boolean; // 90MB 이상이라 원본 기기에만 보관된 첨부 (다른 기기에서는 내용 없음)
 }
 
 export interface Note {
@@ -32,6 +35,7 @@ export interface Note {
   isLocalOnly: boolean; // 기기 전용 여부 (true면 GitHub 동기화 제외)
   githubSha?: string; // GitHub 원격 파일 SHA
   githubPath?: string; // GitHub 저장소 내 파일 경로
+  githubFormat?: number; // GitHub에 저장된 메모 형식 (2 = 첨부 분리 형식)
   syncStatus: SyncStatus;
   conflictContent?: string; // 충돌 발생 시 원격 내용 임시 보관
   createdAt: string;
@@ -59,6 +63,8 @@ export interface SyncSummary {
   timestamp: string;
   warnings?: string[];
   blocked?: string[];
+  uploadedBytes?: number; // 이번 동기화에서 GitHub로 보낸 원본 기준 용량
+  commits?: number; // 이번 동기화에서 만든 커밋 수 (0 또는 1)
 }
 
 export type AppTheme = 'navy' | 'black' | 'charcoal' | 'forest' | 'wine' | 'sepia' | 'light';

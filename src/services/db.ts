@@ -291,7 +291,8 @@ export async function deleteAttachmentBlobsForNote(note: Note | undefined): Prom
   for (const att of Object.values(note.attachments)) {
     if (att?.data && att.data.startsWith('idb-blob:')) {
       const blobKey = att.data.slice('idb-blob:'.length);
-      if (blobKey) {
+      // 'sha256:' 키는 내용 해시 기반 공유 캐시라 다른 메모도 같은 파일을 참조할 수 있으므로 지우지 않음
+      if (blobKey && !blobKey.startsWith('sha256:')) {
         try {
           await db.delete('attachment_blobs', blobKey);
         } catch {

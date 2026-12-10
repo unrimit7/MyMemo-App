@@ -1,5 +1,6 @@
 import type { AttachmentItem } from '../types';
-import { getAttachmentBlob, saveAttachmentBlob } from '../services/db';
+import { saveAttachmentBlob } from '../services/db';
+import { getAttachmentBlobOrFetch } from '../services/githubAttachments';
 import { decodeBytesSmart } from './hexViewer';
 
 export const IDB_BLOB_PREFIX = 'idb-blob:';
@@ -150,7 +151,7 @@ export async function hydrateAttachmentBlobUrls(
 
     hydratingKeys.add(key);
     try {
-      const blob = await getAttachmentBlob(key);
+      const blob = await getAttachmentBlobOrFetch(key, att.type);
       if (blob) {
         setCachedIdbBlobUrl(key, blob);
         hydratedAny = true;
@@ -256,7 +257,7 @@ export async function resolveAttachmentUrlOrData(att: AttachmentItem): Promise<s
   const cached = getCachedIdbBlobUrl(key);
   if (cached) return cached;
 
-  const blob = await getAttachmentBlob(key);
+  const blob = await getAttachmentBlobOrFetch(key, att.type);
   if (!blob) {
     throw new Error(`로컬 대용량 첨부 데이터(${att.name})를 IndexedDB에서 찾지 못했습니다.`);
   }
@@ -271,7 +272,7 @@ export async function resolveAttachmentDataUrl(att: AttachmentItem): Promise<str
   if (!isIdbBlobRef(att.data)) return att.data;
 
   const key = getIdbBlobKey(att.data);
-  const blob = await getAttachmentBlob(key);
+  const blob = await getAttachmentBlobOrFetch(key, att.type);
   if (!blob) {
     throw new Error(`로컬 대용량 첨부 데이터(${att.name})를 IndexedDB에서 찾지 못했습니다.`);
   }
@@ -284,7 +285,7 @@ export async function resolveAttachmentDataUrl(att: AttachmentItem): Promise<str
 export async function resolveBytesFromDataOrUrl(dataOrUrl: string): Promise<Uint8Array> {
   if (!dataOrUrl) return new Uint8Array(0);
   if (isIdbBlobRef(dataOrUrl)) {
-    const blob = await getAttachmentBlob(getIdbBlobKey(dataOrUrl));
+    const blob = await getAttachmentBlobOrFetch(getIdbBlobKey(dataOrUrl));
     if (!blob) throw new Error('IndexedDB Blob 데이터를 찾지 못했습니다.');
     return new Uint8Array(await blob.arrayBuffer());
   }

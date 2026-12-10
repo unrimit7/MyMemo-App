@@ -1,10 +1,27 @@
 import type { AttachmentItem, GitHubConfig, Note, Project, SyncSummary } from '../types';
 import { cleanLegacyAttachments } from '../utils/attachment';
-import { isIdbBlobRef, resolveAttachmentDataUrl } from '../utils/attachmentStorage';
+import {
+  bytesToBase64,
+  getIdbBlobKey,
+  isIdbBlobRef,
+  resolveBytesFromDataOrUrl,
+} from '../utils/attachmentStorage';
+import { GitBatch, NonFastForwardError, getRemoteHead } from './gitBatch';
+import {
+  ATTACHMENTS_DIR,
+  DEVICE_ONLY_ATTACHMENT_BYTES,
+  attachmentBlobPath,
+  attachmentExt,
+  materializeRemoteAttachments,
+  parseSha256BlobKey,
+  sha256Hex,
+} from './githubAttachments';
 import { 
   saveNote, 
   deleteNote,
   getAllNotes, 
+  getNoteById,
+  getAttachmentBlob,
   getAllProjects, 
   saveProject, 
   deleteProject,
@@ -95,12 +112,16 @@ export function serializeNoteToMarkdown(
   folderPath: string, 
   syncOriginalBackup: boolean = false
 ): string {
+  // v2: 첨부가 별도 파일(blobRef)로 분리된 메모는 format 2로 표시
+  const hasSeparatedAttachments = Object.values(note.attachments || {}).some(
+    (a) => Boolean(a?.blobRef) || Boolean(a?.deviceOnly)
+  );
   const frontmatter = `---
 id: "${note.id}"
 title: "${note.title.replace(/"/g, '\\"')}"
 folder: "${folderPath.replace(/"/g, '\\"')}"
 createdAt: "${note.createdAt}"
-updatedAt: "${note.updatedAt}"
+updatedAt: "${note.updatedAt}"${hasSeparatedAttachments ? '\nformat: "2"' : ''}
 ---
 
 `;
@@ -128,6 +149,7 @@ export function parseMarkdownToNote(raw: string): {
   attachments?: Record<string, AttachmentItem>;
   createdAt?: string;
   updatedAt?: string;
+  format?: string;
 } {
   const fmRegex = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/;
   const match = raw.match(fmRegex);
@@ -279,8 +301,39 @@ export async function deleteFileFromGitHub(
   }
 }
 
-// 3. GitHub 전체 동기화 실행 (톰스톤 삭제 보장 & 삭제된 원격 메모 로컬 정리)
+// 3. GitHub 전체 동기화 실행 (v2: 첨부 분리 + 동기화 1회 = 커밋 1개)
 export async function syncWithGitHub(config: GitHubConfig): Promise<SyncSummary> {
+  try {
+    return await syncWithGitHubOnce(config);
+  } catch (err) {
+    if (err instanceof NonFastForwardError) {
+      // 다른 기기가 그 사이 커밋했다면 최신 상태를 다시 받아 한 번 더 시도
+      return await syncWithGitHubOnce(config);
+    }
+    throw err;
+  }
+}
+
+function attachmentMetaForRemote(att: AttachmentItem, syncOriginalBackup: boolean): AttachmentItem {
+  const {
+    data: _data,
+    previewHeadBase64: _preview,
+    originalData,
+    originalDate,
+    blobRef: _blobRef,
+    blobPath: _blobPath,
+    deviceOnly: _deviceOnly,
+    ...rest
+  } = att;
+  const meta = { ...rest, data: '' } as AttachmentItem;
+  if (syncOriginalBackup && originalData && !isIdbBlobRef(originalData)) {
+    meta.originalData = originalData;
+    if (originalDate) meta.originalDate = originalDate;
+  }
+  return meta;
+}
+
+async function syncWithGitHubOnce(config: GitHubConfig): Promise<SyncSummary> {
   const summary: SyncSummary = {
     uploaded: 0,
     downloaded: 0,
@@ -289,15 +342,15 @@ export async function syncWithGitHub(config: GitHubConfig): Promise<SyncSummary>
     timestamp: new Date().toISOString(),
     warnings: [],
     blocked: [],
+    uploadedBytes: 0,
+    commits: 0,
   };
 
-  const recordUpRes = (upRes: { success: boolean; error?: string; warning?: string }) => {
-    if (upRes.warning && !summary.warnings!.includes(upRes.warning)) {
-      summary.warnings!.push(upRes.warning);
-    }
-    if (!upRes.success && upRes.error && upRes.error.includes('100MB') && !summary.blocked!.includes(upRes.error)) {
-      summary.blocked!.push(upRes.error);
-    }
+  const addWarning = (msg: string) => {
+    if (!summary.warnings!.includes(msg)) summary.warnings!.push(msg);
+  };
+  const addBlocked = (msg: string) => {
+    if (!summary.blocked!.includes(msg)) summary.blocked!.push(msg);
   };
 
   if (!config.isConnected || !config.token) {
@@ -317,42 +370,63 @@ export async function syncWithGitHub(config: GitHubConfig): Promise<SyncSummary>
     return false;
   };
 
-  // 1) 원격 저장소 파일 트리 가져오기
   const notesDir = (config.notesDir || 'notes').replace(/^\/|\/$/g, '');
-  const treeUrl = `https://api.github.com/repos/${config.owner}/${config.repo}/git/trees/${config.branch || 'main'}?recursive=1`;
-  
-  let treeData: { tree?: Array<{ path: string; sha: string; url: string; type: string }> } = { tree: [] };
-  const treeRes = await fetch(treeUrl, { headers: getHeaders(config.token) });
-  
-  if (treeRes.ok) {
-    treeData = await treeRes.json();
-  } else {
-    const errText = await treeRes.text();
-    // 신규 생성된 빈 레포지토리(Git Repository is empty / 409 또는 404)인 경우 빈 트리로 정상 처리!
-    if (treeRes.status === 409 || errText.includes('Git Repository is empty') || treeRes.status === 404) {
-      console.log('원격 저장소가 비어 있는 신규 레포지토리입니다. 초기 동기화를 진행합니다.');
-      treeData = { tree: [] };
-    } else {
-      throw new Error('원격 저장소 브랜치 트리 조회 실패: ' + errText);
+
+  // 1) 원격 브랜치 최신 커밋과 전체 파일 트리 가져오기 (빈 저장소면 초기 파일 1개 생성)
+  let head = await getRemoteHead(config);
+  if (!head) {
+    console.log('원격 저장소가 비어 있는 신규 레포지토리입니다. 초기 동기화를 진행합니다.');
+    const init = await uploadFileToGitHub(
+      config,
+      `${notesDir}/.folders.json`,
+      JSON.stringify({ version: 2, updatedAt: new Date().toISOString(), projects: [], deletedProjectIds: [] }, null, 2),
+      'Initialize MyMemo sync'
+    );
+    if (!init.success) {
+      throw new Error('빈 저장소 초기화 실패: ' + (init.error || ''));
     }
+    head = await getRemoteHead(config);
+    if (!head) throw new Error('원격 저장소 브랜치를 찾지 못했습니다.');
   }
-  const remoteFiles: Array<{ path: string; sha: string; url: string }> = (treeData.tree || []).filter(
-    (item: any) => item.type === 'blob' && item.path.startsWith(notesDir) && item.path.endsWith('.md')
+
+  const treeRes = await fetch(
+    `https://api.github.com/repos/${config.owner}/${config.repo}/git/trees/${head.treeSha}?recursive=1`,
+    { headers: getHeaders(config.token) }
+  );
+  if (!treeRes.ok) {
+    throw new Error('원격 저장소 브랜치 트리 조회 실패: ' + (await treeRes.text()));
+  }
+  const treeData: { tree?: Array<{ path: string; sha: string; url: string; type: string }>; truncated?: boolean } =
+    await treeRes.json();
+  const allBlobs = (treeData.tree || []).filter((item) => item.type === 'blob');
+
+  const remoteFiles: Array<{ path: string; sha: string; url: string }> = allBlobs.filter(
+    (item) => item.path.startsWith(notesDir) && item.path.endsWith('.md')
+  );
+  const remoteFileMap = new Map(remoteFiles.map((f) => [f.path, f]));
+  const remoteAttachmentPaths = new Set(
+    allBlobs.filter((item) => item.path.startsWith(`${ATTACHMENTS_DIR}/`)).map((item) => item.path)
   );
 
-  const remoteFileMap = new Map(remoteFiles.map((f) => [f.path, f]));
+  const batch = new GitBatch(config, head, allBlobs.map((b) => b.path));
+  let queuedAttachmentCount = 0;
+  let downloadFailed = Boolean(treeData.truncated);
+  const referencedAttachmentPaths = new Set<string>();
+  const uploadedNoteIds = new Set<string>();
+
+  // 커밋 성공 후에만 로컬 상태를 '동기화됨'으로 바꾸기 위한 후처리 목록
+  const postCommitActions: Array<(blobShas: Map<string, string>) => Promise<void>> = [];
 
   // 1-1) 원격 폴더 구조(.folders.json) 동기화 (폴더 톰스톤 및 이름 변경 양방향 지원)
   const projectTombstones = await getDeletedProjects();
   const deletedProjIdSet = new Set(projectTombstones.map((t) => t.id));
   const deletedProjNameSet = new Set(projectTombstones.filter((t) => t.name).map((t) => t.name!));
 
-  const foldersJsonFile = (treeData.tree || []).find(
-    (item: any) => item.type === 'blob' && item.path === `${notesDir}/.folders.json`
-  );
+  const foldersJsonFile = allBlobs.find((item) => item.path === `${notesDir}/.folders.json`);
 
   let remoteProjects: Project[] = [];
   let remoteDeletedIds: string[] = [];
+  let remoteFoldersComparable: string | null = null;
 
   if (foldersJsonFile) {
     try {
@@ -366,6 +440,10 @@ export async function syncWithGitHub(config: GitHubConfig): Promise<SyncSummary>
         } else if (parsedData && Array.isArray(parsedData.projects)) {
           remoteProjects = parsedData.projects;
           remoteDeletedIds = Array.isArray(parsedData.deletedProjectIds) ? parsedData.deletedProjectIds : [];
+          remoteFoldersComparable = JSON.stringify({
+            projects: parsedData.projects,
+            deletedProjectIds: remoteDeletedIds,
+          });
         }
 
         // 1) 원격에서 삭제된 폴더가 로컬에 남아있다면 로컬에서도 즉시 삭제!
@@ -389,7 +467,7 @@ export async function syncWithGitHub(config: GitHubConfig): Promise<SyncSummary>
             const localTime = new Date(localById.updatedAt || localById.createdAt || 0).getTime();
             const remoteTime = new Date(rp.updatedAt || rp.createdAt || 0).getTime();
 
-            // 원격이 로컬보다 명확하게 더 최신일 때만 로컬 내용을 덮어쓰기! (로컬에서 드래그 이동/수정한 것이 원격 구버전에 의해 되돌아가는 현상 원천 차단)
+            // 원격이 로컬보다 명확하게 더 최신일 때만 로컬 내용을 덮어쓰기!
             if (remoteTime > localTime) {
               localById.name = rp.name;
               localById.parentId = rp.parentId;
@@ -412,7 +490,7 @@ export async function syncWithGitHub(config: GitHubConfig): Promise<SyncSummary>
     }
   }
 
-  // 1-2) 톰스톤(삭제 큐) 처리: 로컬에서 삭제된 파일들을 원격에서도 확실히 제거
+  // 1-2) 톰스톤(삭제 큐) 처리: 로컬에서 삭제된 파일들을 원격에서도 제거 (커밋에 포함)
   const tombstones = await getDeletedTombstones();
   const deletedSuccessTombstones: { id?: string; path?: string }[] = [];
 
@@ -420,7 +498,6 @@ export async function syncWithGitHub(config: GitHubConfig): Promise<SyncSummary>
     let targetPath = t.path;
     let targetFile = t.path ? remoteFileMap.get(t.path) : undefined;
 
-    // 경로로 바로 못 찾았다면 idSuffix로 찾기
     if (!targetFile && t.id) {
       const idSuffix = `_${t.id.slice(-6)}.md`;
       for (const [p, f] of remoteFileMap.entries()) {
@@ -433,16 +510,157 @@ export async function syncWithGitHub(config: GitHubConfig): Promise<SyncSummary>
     }
 
     if (targetFile && targetPath) {
-      const delRes = await deleteFileFromGitHub(config, targetPath, targetFile.sha, `Delete note: ${targetPath}`);
-      if (delRes.success) {
-        remoteFileMap.delete(targetPath);
-        deletedSuccessTombstones.push(t);
-      }
+      batch.delete(targetPath);
+      remoteFileMap.delete(targetPath);
+      deletedSuccessTombstones.push(t);
     } else {
       // 원격에도 이미 존재하지 않으면 처리 완료로 간주
       deletedSuccessTombstones.push(t);
     }
   }
+
+  /**
+   * 메모를 업로드용 .md로 변환하고, 원격에 없는 첨부만 커밋 대기열에 넣습니다.
+   * 첨부 원본은 해시 이름의 별도 파일로, .md에는 참조만 남깁니다.
+   */
+  const prepareNoteUpload = async (
+    note: Note,
+    folderPath: string
+  ): Promise<{ content: string; attPaths: Map<string, { data: string; path: string }> } | { error: string }> => {
+    const remoteAtts: Record<string, AttachmentItem> = {};
+    const attPaths = new Map<string, { data: string; path: string }>();
+    const syncBackup = Boolean(config.syncOriginalBackup);
+
+    for (const [id, att] of Object.entries(note.attachments || {})) {
+      if (!att) continue;
+      const meta = attachmentMetaForRemote(att, syncBackup);
+
+      if (!att.data) {
+        // 다른 기기 전용 첨부 등 내용이 없는 항목은 메타만 유지
+        remoteAtts[id] = att.deviceOnly ? { ...meta, deviceOnly: true } : meta;
+        continue;
+      }
+
+      let hash: string | null = null;
+      let ext = attachmentExt(att.name);
+      let bytes: Uint8Array | null = null;
+
+      const shaKey = isIdbBlobRef(att.data) ? parseSha256BlobKey(getIdbBlobKey(att.data)) : null;
+      if (shaKey) {
+        // 해시 키는 내용이 고정되어 있으므로 다시 계산할 필요 없음
+        hash = shaKey.hash;
+        ext = shaKey.ext;
+      } else {
+        try {
+          bytes = await resolveBytesFromDataOrUrl(att.data);
+        } catch (e: any) {
+          return { error: `메모 '${note.title}'의 첨부 '${att.name}' 데이터를 읽지 못해 동기화를 건너뜁니다. (${e?.message || e})` };
+        }
+        if (bytes.length >= DEVICE_ONLY_ATTACHMENT_BYTES) {
+          remoteAtts[id] = { ...meta, size: bytes.length, deviceOnly: true };
+          addWarning(
+            `첨부 '${att.name}'(${(bytes.length / 1024 / 1024).toFixed(1)}MB)는 GitHub 한도 때문에 이 기기에만 보관됩니다. 메모 글자는 정상 동기화됩니다.`
+          );
+          continue;
+        }
+        hash = await sha256Hex(bytes);
+      }
+
+      const path = attachmentBlobPath(hash, ext);
+      referencedAttachmentPaths.add(path);
+      attPaths.set(id, { data: att.data, path });
+
+      if (!remoteAttachmentPaths.has(path) && !batch.hasPut(path)) {
+        if (!bytes) {
+          const localBlob = await getAttachmentBlob(getIdbBlobKey(att.data));
+          if (localBlob) bytes = new Uint8Array(await localBlob.arrayBuffer());
+        }
+        if (bytes) {
+          batch.putBase64(path, bytesToBase64(bytes), bytes.length);
+          queuedAttachmentCount++;
+        } else {
+          addWarning(`첨부 '${att.name}'의 원본을 이 기기에서 찾지 못해 참조만 유지합니다.`);
+        }
+      }
+
+      remoteAtts[id] = { ...meta, size: bytes ? bytes.length : att.size, blobRef: hash, blobPath: path };
+    }
+
+    const content = serializeNoteToMarkdown({ ...note, attachments: remoteAtts }, folderPath, syncBackup);
+    const sizeMb = new Blob([content]).size / (1024 * 1024);
+    if (sizeMb >= 100) {
+      return { error: `메모 '${note.title}' 크기가 ${sizeMb.toFixed(1)}MB로 GitHub 단일 파일 한도(100MB)를 초과하여 동기화가 차단되었습니다.` };
+    }
+    if (sizeMb >= 50) {
+      addWarning(`메모 '${note.title}' 크기(${sizeMb.toFixed(1)}MB)가 50MB를 넘었습니다. (원본 백업 동기화 설정 확인)`);
+    }
+    return { content, attPaths };
+  };
+
+  /** 메모 업로드를 커밋 대기열에 넣고, 커밋 성공 후 로컬 상태를 갱신하도록 예약 */
+  const queueNoteUpload = async (note: Note, folderPath: string, targetPath: string): Promise<boolean> => {
+    const prepared = await prepareNoteUpload(note, folderPath);
+    if ('error' in prepared) {
+      addBlocked(prepared.error);
+      return false;
+    }
+    batch.putText(targetPath, prepared.content);
+    uploadedNoteIds.add(note.id);
+    summary.uploaded++;
+
+    const uploadedUpdatedAt = note.updatedAt;
+    postCommitActions.push(async (blobShas) => {
+      const sha = blobShas.get(targetPath);
+      const fresh = (await getNoteById(note.id)) || note;
+      fresh.githubSha = sha;
+      fresh.githubPath = targetPath;
+      fresh.githubFormat = 2;
+      if (fresh.attachments) {
+        for (const [id, info] of prepared.attPaths.entries()) {
+          const a = fresh.attachments[id];
+          if (a && a.data === info.data) {
+            fresh.attachments[id] = { ...a, blobPath: info.path, blobRef: undefined };
+          }
+        }
+      }
+      // 동기화 도중 사용자가 또 수정했다면 '대기' 상태를 유지하여 다음 동기화에서 올림
+      if (fresh.updatedAt === uploadedUpdatedAt && fresh.syncStatus !== 'local_only') {
+        fresh.syncStatus = 'synced';
+      }
+      await saveNote(fresh);
+    });
+    return true;
+  };
+
+  /** 원격 메모 내용을 로컬 메모에 반영 (첨부는 해시 참조를 이 기기용으로 변환) */
+  const applyRemoteToNote = async (
+    target: Note,
+    parsed: ReturnType<typeof parseMarkdownToNote>,
+    sha: string,
+    path: string,
+    withTitle: boolean = true
+  ) => {
+    if (withTitle) target.title = parsed.title || target.title;
+    target.content = parsed.content;
+    target.attachments = await materializeRemoteAttachments(config, parsed.attachments, target.attachments);
+    target.githubSha = sha;
+    target.githubPath = path;
+    target.githubFormat = parsed.format === '2' ? 2 : undefined;
+    target.updatedAt = parsed.updatedAt || new Date().toISOString();
+    target.syncStatus = 'synced';
+    await saveNote(target);
+    summary.downloaded++;
+  };
+
+  const fetchRemoteNote = async (url: string) => {
+    const fileRes = await fetch(url, { headers: getHeaders(config.token) });
+    if (!fileRes.ok) {
+      downloadFailed = true;
+      return null;
+    }
+    const fileData = await fileRes.json();
+    return parseMarkdownToNote(base64ToUtf8(fileData.content));
+  };
 
   // 2) 로컬 메모와 원격 메모 간 양방향 동기화 (업로드 및 원격 변경사항 다운로드)
   for (const note of notes) {
@@ -481,45 +699,6 @@ export async function syncWithGitHub(config: GitHubConfig): Promise<SyncSummary>
       remotePath = legacyPath;
     }
 
-    // idb-blob 대용량 첨부가 포함된 동기화 대상 메모는 Base64 변환 전 용량 사전 검사 및 하이드레이션 수행
-    let syncableNote = note;
-    let preBlockedError: string | undefined;
-    if (note.attachments && Object.values(note.attachments).some((a) => isIdbBlobRef(a?.data))) {
-      let estimatedTotalBytes = new Blob([note.content || '']).size;
-      for (const att of Object.values(note.attachments)) {
-        if (isIdbBlobRef(att?.data)) {
-          estimatedTotalBytes += Math.ceil((att.size || 0) * 1.35);
-        } else if (att?.data) {
-          estimatedTotalBytes += att.data.length;
-        }
-      }
-      if (estimatedTotalBytes >= 100 * 1024 * 1024) {
-        const estMb = (estimatedTotalBytes / (1024 * 1024)).toFixed(1);
-        preBlockedError = `메모 '${note.title}'의 예상 크기(${estMb}MB)가 GitHub 단일 파일 한도(100MB)를 초과하여 동기화가 차단되었습니다. 대용량 파일은 🔒 '기기 전용(로컬)' 폴더로 옮겨 주세요.`;
-      } else {
-        const resolvedAtts: Record<string, AttachmentItem> = {};
-        for (const [id, att] of Object.entries(note.attachments)) {
-          if (isIdbBlobRef(att?.data)) {
-            const resolvedDataUrl = await resolveAttachmentDataUrl(att);
-            resolvedAtts[id] = { ...att, data: resolvedDataUrl };
-          } else {
-            resolvedAtts[id] = att;
-          }
-        }
-        syncableNote = { ...note, attachments: resolvedAtts };
-      }
-    }
-
-    const serializedContent = preBlockedError
-      ? ''
-      : serializeNoteToMarkdown(syncableNote, folderPath, config.syncOriginalBackup);
-    const tryUpload = async (targetPath: string, message: string, sha?: string) => {
-      if (preBlockedError) {
-        return { success: false, error: preBlockedError };
-      }
-      return uploadFileToGitHub(config, targetPath, serializedContent, message, sha);
-    };
-
     if (remoteFile) {
       // 3단계의 '신규 파일 다운로드'에서 중복 처리되지 않도록 맵에서 제거
       remoteFileMap.delete(remotePath);
@@ -527,9 +706,8 @@ export async function syncWithGitHub(config: GitHubConfig): Promise<SyncSummary>
         remoteFileMap.delete(note.githubPath);
       }
       if (remoteFileMap.has(legacyPath)) {
-        // 구버전 파일이 원격에 따로 남아있다면 원격에서 즉시 정리하여 좀비 방지!
-        const legacyTarget = remoteFileMap.get(legacyPath)!;
-        await deleteFileFromGitHub(config, legacyPath, legacyTarget.sha, `Clean legacy duplicate: ${legacyPath}`);
+        // 구버전 파일이 원격에 따로 남아있다면 정리하여 좀비 방지
+        batch.delete(legacyPath);
         remoteFileMap.delete(legacyPath);
       }
 
@@ -537,141 +715,49 @@ export async function syncWithGitHub(config: GitHubConfig): Promise<SyncSummary>
       const isLocalPending = note.syncStatus === 'pending';
 
       if (!isLocalPending && isRemoteChanged) {
-        // [경우 A] 로컬은 수정되지 않았으나, 다른 기기(PC 등)에서 수정하여 원격 SHA가 변경된 경우:
-        // -> 원격의 최신 내용을 다운로드하여 로컬 메모에 덮어쓰기 반영!
-        const fileRes = await fetch(remoteFile.url, { headers: getHeaders(config.token) });
-        if (fileRes.ok) {
-          const fileData = await fileRes.json();
-          const rawContent = base64ToUtf8(fileData.content);
-          const parsed = parseMarkdownToNote(rawContent);
-
-          note.title = parsed.title || note.title;
-          note.content = parsed.content;
-          note.attachments = parsed.attachments;
-          note.githubSha = remoteFile.sha;
-          note.githubPath = remotePath;
-          note.updatedAt = parsed.updatedAt || new Date().toISOString();
-          note.syncStatus = 'synced';
-          await saveNote(note);
-          summary.downloaded++;
+        // [경우 A] 다른 기기에서 수정되어 원격이 바뀐 경우: 원격 최신 내용을 받아 로컬에 반영
+        const parsed = await fetchRemoteNote(remoteFile.url);
+        if (parsed) {
+          await applyRemoteToNote(note, parsed, remoteFile.sha, remotePath);
         }
       } else if (isLocalPending && !isRemoteChanged) {
-        // [경우 B] 로컬에서만 수정되었고, 원격은 변경되지 않은 경우:
-        // -> 로컬 내용을 원격에 업로드!
-        // 만약 파일 경로가 바뀌었다면 이전 파일 정리
+        // [경우 B] 로컬에서만 수정된 경우: 업로드 (경로가 바뀌었으면 이전 파일 정리)
         if (remotePath !== expectedPath) {
-          await deleteFileFromGitHub(config, remotePath, remoteFile.sha, `Rename note: ${note.title}`);
+          batch.delete(remotePath);
         }
-
-        const upRes = await tryUpload(
-          expectedPath,
-          `Update note: ${note.title}`,
-          remotePath === expectedPath ? remoteFile.sha : undefined
-        );
-        recordUpRes(upRes);
-        if (upRes.success) {
-          note.githubSha = upRes.sha;
-          note.githubPath = expectedPath;
-          note.syncStatus = 'synced';
-          await saveNote(note);
-          summary.uploaded++;
-        }
+        await queueNoteUpload(note, folderPath, expectedPath);
       } else if (!isLocalPending && !isRemoteChanged && remotePath !== expectedPath) {
-        // [경우 D] 본문 내용은 동일하나, 폴더명 변경이나 하위 폴더 계층 이동으로 원격 파일 경로가 변경된 경우:
-        // 원격의 이전 위치 파일 삭제 및 새 경로로 이동 업로드
-        await deleteFileFromGitHub(config, remotePath, remoteFile.sha, `Move note: ${note.title}`);
-        const upRes = await tryUpload(
-          expectedPath,
-          `Move note to new path: ${note.title}`
-        );
-        recordUpRes(upRes);
-        if (upRes.success) {
-          note.githubSha = upRes.sha;
-          note.githubPath = expectedPath;
-          note.syncStatus = 'synced';
-          await saveNote(note);
-          summary.uploaded++;
-        }
+        // [경우 D] 내용은 같고 폴더 이동/이름 변경으로 경로만 바뀐 경우
+        batch.delete(remotePath);
+        await queueNoteUpload(note, folderPath, expectedPath);
       } else if (isLocalPending && isRemoteChanged) {
-        // [경우 C] 양쪽 기기에서 동시에 수정된 경우 (충돌):
-        // 더 최신 수정 일시를 가진 쪽을 우선 반영하거나 분기
-        const fileRes = await fetch(remoteFile.url, { headers: getHeaders(config.token) });
-        if (fileRes.ok) {
-          const fileData = await fileRes.json();
-          const rawContent = base64ToUtf8(fileData.content);
-          const parsed = parseMarkdownToNote(rawContent);
-
+        // [경우 C] 양쪽에서 동시에 수정된 경우: 더 최신 쪽 반영
+        const parsed = await fetchRemoteNote(remoteFile.url);
+        if (parsed) {
           const localTime = new Date(note.updatedAt).getTime();
           const remoteTime = new Date(parsed.updatedAt || 0).getTime();
 
           if (localTime >= remoteTime) {
-            // 로컬이 더 최신이면 원격에 덮어쓰기
-            const upRes = await tryUpload(
-              expectedPath,
-              `Update note: ${note.title}`,
-              remoteFile.sha
-            );
-            recordUpRes(upRes);
-            if (upRes.success) {
-              note.githubSha = upRes.sha;
-              note.githubPath = expectedPath;
-              note.syncStatus = 'synced';
-              await saveNote(note);
-              summary.uploaded++;
+            if (remotePath !== expectedPath) {
+              batch.delete(remotePath);
             }
+            await queueNoteUpload(note, folderPath, expectedPath);
           } else {
-            // 원격이 더 최신이면 원격 내용 반영
-            note.title = parsed.title || note.title;
-            note.content = parsed.content;
-            note.attachments = parsed.attachments;
-            note.githubSha = remoteFile.sha;
-            note.githubPath = remotePath;
-            note.updatedAt = parsed.updatedAt || new Date().toISOString();
-            note.syncStatus = 'synced';
-            await saveNote(note);
-            summary.downloaded++;
+            await applyRemoteToNote(note, parsed, remoteFile.sha, remotePath);
           }
         }
       } else {
-        // [경우 D] 내용 SHA는 동일하지만, 폴더 이동으로 파일 경로가 달라진 경우(remotePath !== expectedPath)!
-        if (remotePath !== expectedPath) {
-          await deleteFileFromGitHub(config, remotePath, remoteFile.sha, `Move note path: ${note.title}`);
-          const upRes = await tryUpload(
-            expectedPath,
-            `Move note: ${note.title}`
-          );
-          recordUpRes(upRes);
-          if (upRes.success) {
-            note.githubSha = upRes.sha;
-            note.githubPath = expectedPath;
-            note.syncStatus = 'synced';
-            await saveNote(note);
-            summary.uploaded++;
-          }
-        } else {
-          note.syncStatus = 'synced';
-          note.githubPath = remotePath;
-          await saveNote(note);
-        }
+        note.syncStatus = 'synced';
+        note.githubPath = remotePath;
+        await saveNote(note);
       }
     } else {
-      // [경우 E] 원격에 해당 파일이 없는 경우:
+      // [경우 E] 원격에 해당 파일이 없는 경우
       const isRecentlyModified = Date.now() - new Date(note.updatedAt).getTime() < 5 * 60 * 1000;
 
       if (note.syncStatus === 'pending' || !note.githubPath || isRecentlyModified) {
-        // 새로 작성되었거나 최근 5분 내 수정된 로컬 메모는 원격에 생성 업로드!
-        const upRes = await tryUpload(
-          expectedPath,
-          `Create note: ${note.title}`
-        );
-        recordUpRes(upRes);
-        if (upRes.success) {
-          note.githubSha = upRes.sha;
-          note.githubPath = expectedPath;
-          note.syncStatus = 'synced';
-          await saveNote(note);
-          summary.uploaded++;
-        }
+        // 새로 작성되었거나 최근 5분 내 수정된 로컬 메모는 원격에 생성
+        await queueNoteUpload(note, folderPath, expectedPath);
       } else {
         // 다른 기기에서 삭제되어 원격에서 사라진 경우 로컬에서도 삭제 반영
         await deleteNote(note.id);
@@ -681,55 +767,37 @@ export async function syncWithGitHub(config: GitHubConfig): Promise<SyncSummary>
 
   // 3) 원격에만 있고 로컬에 없는 신규 파일들을 다운로드
   for (const [path, remoteFile] of remoteFileMap.entries()) {
-    const fileRes = await fetch(remoteFile.url, { headers: getHeaders(config.token) });
-    if (!fileRes.ok) continue;
+    const parsed = await fetchRemoteNote(remoteFile.url);
+    if (!parsed) continue;
 
-    const fileData = await fileRes.json();
-    const rawContent = base64ToUtf8(fileData.content);
-    const parsed = parseMarkdownToNote(rawContent);
-
-    // ★ 핵심: 로컬 톰스톤(삭제 기록)에 있는 메모인지 확인!
+    // 로컬 톰스톤(삭제 기록)에 있는 메모인지 확인
     const isDeletedLocally = tombstones.some(
-      (t) => (parsed.id && t.id === parsed.id) || 
+      (t) => (parsed.id && t.id === parsed.id) ||
              (t.path && t.path === path) ||
              (t.id && path.endsWith(`_${t.id.slice(-6)}.md`))
     );
     if (isDeletedLocally) {
-      // 로컬에서 이미 삭제된 메모가 원격에 남아있는 경우 원격 파일도 삭제하고 다운로드하지 않음!
-      const delRes = await deleteFileFromGitHub(config, path, remoteFile.sha, `Delete tombstone note: ${path}`);
-      if (delRes.success) {
-        deletedSuccessTombstones.push({ id: parsed.id, path });
-      }
+      batch.delete(path);
+      deletedSuccessTombstones.push({ id: parsed.id, path });
       continue;
     }
 
-    // ★ 1. 만약 로컬에 이미 같은 ID를 가진 메모가 있다면 타임스탬프 비교 갱신
+    // 로컬에 이미 같은 ID의 메모가 있다면 타임스탬프 비교 갱신
     const existingLocalNote = parsed.id ? notes.find((n) => n.id === parsed.id) : null;
     if (existingLocalNote) {
       const localTime = new Date(existingLocalNote.updatedAt || 0).getTime();
       const remoteTime = new Date(parsed.updatedAt || 0).getTime();
 
       if (remoteTime > localTime) {
-        existingLocalNote.title = parsed.title || existingLocalNote.title;
-        existingLocalNote.content = parsed.content;
-        existingLocalNote.attachments = parsed.attachments;
-        existingLocalNote.githubSha = remoteFile.sha;
-        existingLocalNote.githubPath = path;
-        existingLocalNote.updatedAt = parsed.updatedAt || new Date().toISOString();
-        existingLocalNote.syncStatus = 'synced';
-        await saveNote(existingLocalNote);
-        summary.downloaded++;
-      } else {
+        await applyRemoteToNote(existingLocalNote, parsed, remoteFile.sha, path);
+      } else if (existingLocalNote.githubPath && existingLocalNote.githubPath !== path) {
         // 로컬이 더 최신이면 이전 경로의 원격 잔여 파일 정리
-        if (existingLocalNote.githubPath && existingLocalNote.githubPath !== path) {
-          await deleteFileFromGitHub(config, path, remoteFile.sha, `Remove obsolete duplicate: ${path}`);
-        }
+        batch.delete(path);
       }
       continue;
     }
 
-    // ★ 2. 레거시(frontmatter에 id가 전혀 없는 구버전 마크다운 파일)에 한해서만 제목 기반 매칭 적용!
-    // frontmatter에 명시적인 ID가 있는 메모는 제목이 같더라도(예: '새 메모'가 여러 개) ID가 다른 별개의 메모이므로 새 메모로 정상 생성!
+    // 레거시(frontmatter에 id가 없는 구버전 파일)에 한해서만 제목 기반 매칭
     if (!parsed.id) {
       const relativePath = path.slice(notesDir.length).replace(/^\//, '');
       const segments = relativePath.split('/');
@@ -746,17 +814,9 @@ export async function syncWithGitHub(config: GitHubConfig): Promise<SyncSummary>
         const remoteTime = new Date(parsed.updatedAt || 0).getTime();
 
         if (remoteTime > localTime) {
-          existingByTitle.content = parsed.content;
-          existingByTitle.attachments = parsed.attachments;
-          existingByTitle.updatedAt = parsed.updatedAt || new Date().toISOString();
-          existingByTitle.githubSha = remoteFile.sha;
-          existingByTitle.githubPath = path;
-          existingByTitle.syncStatus = 'synced';
-          await saveNote(existingByTitle);
-          summary.downloaded++;
+          await applyRemoteToNote(existingByTitle, parsed, remoteFile.sha, path, false);
         } else {
-          // 로컬이 최신 상태이므로 원격의 중복 잔여 파일 삭제!
-          await deleteFileFromGitHub(config, path, remoteFile.sha, `Remove legacy duplicate: ${path}`);
+          batch.delete(path);
         }
         continue;
       }
@@ -774,7 +834,6 @@ export async function syncWithGitHub(config: GitHubConfig): Promise<SyncSummary>
       const segName = folderSegments[i];
       let found = projects.find((p) => p.name === segName && (p.parentId || null) === parentId);
       if (!found) {
-        // 이미 삭제된 폴더명이라면 부활시키지 않고 기본 폴더('빠른 메모')로 우회
         if (deletedProjNameSet.has(segName)) {
           break;
         }
@@ -798,10 +857,11 @@ export async function syncWithGitHub(config: GitHubConfig): Promise<SyncSummary>
       projectId: targetProjectId,
       title: parsed.title || path.split('/').pop()?.replace('.md', '') || '제목 없음',
       content: parsed.content,
-      attachments: parsed.attachments,
+      attachments: await materializeRemoteAttachments(config, parsed.attachments, undefined),
       isLocalOnly: false,
       githubSha: remoteFile.sha,
       githubPath: path,
+      githubFormat: parsed.format === '2' ? 2 : undefined,
       syncStatus: 'synced',
       createdAt: parsed.createdAt || new Date().toISOString(),
       updatedAt: parsed.updatedAt || new Date().toISOString(),
@@ -811,33 +871,68 @@ export async function syncWithGitHub(config: GitHubConfig): Promise<SyncSummary>
     summary.downloaded++;
   }
 
-  // 성공적으로 처리된 톰스톤 정리
-  if (deletedSuccessTombstones.length > 0) {
-    await clearDeletedTombstones(deletedSuccessTombstones);
+  // 4) 폴더 구조(.folders.json): 내용이 실제로 바뀐 경우에만 커밋에 포함
+  const allDeletedIds = Array.from(new Set([...remoteDeletedIds, ...deletedProjIdSet]));
+  const syncableProjects = projects.filter((p) => !p.isLocalOnly && !deletedProjIdSet.has(p.id));
+  const localFoldersComparable = JSON.stringify({ projects: syncableProjects, deletedProjectIds: allDeletedIds });
+  if (localFoldersComparable !== remoteFoldersComparable) {
+    batch.putText(
+      `${notesDir}/.folders.json`,
+      JSON.stringify(
+        {
+          version: 2,
+          updatedAt: new Date().toISOString(),
+          projects: syncableProjects,
+          deletedProjectIds: allDeletedIds,
+        },
+        null,
+        2
+      )
+    );
   }
 
-  // 4) 원격에 전체 폴더 구조(.folders.json) 동기화 보관 (삭제된 폴더 ID 목록 포함하여 타 기기에 자동 전파)
-  try {
-    const allDeletedIds = Array.from(new Set([...remoteDeletedIds, ...deletedProjIdSet]));
-    const syncableProjects = projects.filter((p) => !p.isLocalOnly && !deletedProjIdSet.has(p.id));
-    const foldersPayload = {
-      version: 2,
-      updatedAt: new Date().toISOString(),
-      projects: syncableProjects,
-      deletedProjectIds: allDeletedIds,
-    };
-    const serializedProjects = JSON.stringify(foldersPayload, null, 2);
-    const foldersPath = `${notesDir}/.folders.json`;
+  // 5) 어떤 메모도 참조하지 않는 첨부 파일 정리 (원격 메모를 모두 정상 확인한 경우에만)
+  let removedAttachmentCount = 0;
+  if (!downloadFailed && remoteAttachmentPaths.size > 0) {
+    const finalNotes = await getAllNotes();
+    for (const n of finalNotes) {
+      // 이번에 올리는 메모는 업로드 준비 때 계산한 참조가 최종 원격 상태이므로 로컬 기록(blobPath)은 보지 않음
+      const isUploadedNow = uploadedNoteIds.has(n.id);
+      for (const a of Object.values(n.attachments || {})) {
+        if (!a) continue;
+        if (a.blobPath && !isUploadedNow) referencedAttachmentPaths.add(a.blobPath);
+        if (a.data && isIdbBlobRef(a.data)) {
+          const parsedKey = parseSha256BlobKey(getIdbBlobKey(a.data));
+          if (parsedKey) referencedAttachmentPaths.add(parsedKey.path);
+        }
+      }
+    }
+    for (const p of remoteAttachmentPaths) {
+      if (!referencedAttachmentPaths.has(p) && !batch.hasPut(p)) {
+        batch.delete(p);
+        removedAttachmentCount++;
+      }
+    }
+  }
 
-    await uploadFileToGitHub(
-      config,
-      foldersPath,
-      serializedProjects,
-      'Sync folder structure',
-      foldersJsonFile?.sha
-    );
-  } catch (e) {
-    console.warn('원격 폴더 목록 업로드 실패:', e);
+  // 6) 모든 변경을 커밋 하나로 반영
+  if (!batch.isEmpty()) {
+    summary.uploadedBytes = batch.pendingUploadBytes;
+    const parts = [`메모 ${summary.uploaded}개`];
+    if (queuedAttachmentCount > 0) parts.push(`첨부 ${queuedAttachmentCount}개`);
+    if (removedAttachmentCount > 0) parts.push(`미사용 첨부 정리 ${removedAttachmentCount}개`);
+    const result = await batch.commit(`MyMemo 동기화: ${parts.join(', ')}`);
+    if (result) {
+      summary.commits = 1;
+      for (const action of postCommitActions) {
+        await action(result.blobShas);
+      }
+    }
+  }
+
+  // 성공적으로 처리된 톰스톤 정리 (커밋까지 끝난 뒤)
+  if (deletedSuccessTombstones.length > 0) {
+    await clearDeletedTombstones(deletedSuccessTombstones);
   }
 
   return summary;

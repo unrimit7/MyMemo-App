@@ -1,0 +1,415 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createHash } from 'node:crypto';
+import type { AttachmentItem, GitHubConfig, Note, Project } from '../src/types';
+
+// ---- 메모리 DB (IndexedDB 대체) ----
+const mem = vi.hoisted(() => ({
+  notes: new Map<string, any>(),
+  projects: new Map<string, any>(),
+  blobs: new Map<string, Blob>(),
+  tombstones: [] as any[],
+  config: null as any,
+}));
+
+vi.mock('../src/services/db', () => ({
+  getAllNotes: async () => Array.from(mem.notes.values()).map((n) => structuredClone(n)),
+  getNoteById: async (id: string) => (mem.notes.has(id) ? structuredClone(mem.notes.get(id)) : undefined),
+  saveNote: async (n: any) => {
+    mem.notes.set(n.id, structuredClone(n));
+  },
+  deleteNote: async (id: string) => {
+    mem.notes.delete(id);
+  },
+  getAllProjects: async () => Array.from(mem.projects.values()).map((p) => structuredClone(p)),
+  saveProject: async (p: any) => {
+    mem.projects.set(p.id, structuredClone(p));
+  },
+  deleteProject: async (id: string) => {
+    mem.projects.delete(id);
+  },
+  getDeletedTombstones: async () => mem.tombstones.slice(),
+  clearDeletedTombstones: async () => {
+    mem.tombstones = [];
+  },
+  getDeletedProjects: async () => [],
+  getAttachmentBlob: async (key: string) => mem.blobs.get(key),
+  saveAttachmentBlob: async (key: string, blob: Blob) => {
+    mem.blobs.set(key, blob);
+  },
+  getGitHubConfig: async () => mem.config,
+}));
+
+import { syncWithGitHub, serializeNoteToMarkdown, parseMarkdownToNote } from '../src/services/github';
+import { resolveBytesFromDataOrUrl } from '../src/utils/attachmentStorage';
+
+// ---- 가짜 GitHub (Git Data API + Contents API 일부) ----
+type Repo = {
+  files: Map<string, Uint8Array>; // 현재 브랜치 상태
+  blobs: Map<string, Uint8Array>;
+  trees: Map<string, Map<string, string>>; // treeSha -> path -> blobSha
+  commits: Map<string, { tree: string; parent?: string; message: string }>;
+  head: string | null;
+  commitCount: number;
+  blobPosts: number;
+  postedBlobBytes: number;
+};
+
+function gitBlobSha(bytes: Uint8Array): string {
+  return createHash('sha1').update(Buffer.concat([Buffer.from(`blob ${bytes.length}\0`), Buffer.from(bytes)])).digest('hex');
+}
+
+let repo: Repo;
+let treeCounter = 0;
+let commitCounter = 0;
+
+function newRepo(): Repo {
+  return {
+    files: new Map(),
+    blobs: new Map(),
+    trees: new Map(),
+    commits: new Map(),
+    head: null,
+    commitCount: 0,
+    blobPosts: 0,
+    postedBlobBytes: 0,
+  };
+}
+
+function headTree(): Map<string, string> {
+  if (!repo.head) return new Map();
+  return repo.trees.get(repo.commits.get(repo.head)!.tree)!;
+}
+
+function json(data: unknown, status = 200) {
+  return new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
+}
+
+const BASE = 'https://api.github.com/repos/me/memo';
+
+async function fakeFetch(input: any, init?: any): Promise<Response> {
+  const url = String(input);
+  const method = (init?.method || 'GET').toUpperCase();
+  const body = init?.body ? JSON.parse(init.body) : undefined;
+  const u = new URL(url);
+  const path = u.pathname.replace('/repos/me/memo', '');
+
+  if (method === 'GET' && path === '/git/ref/heads/main') {
+    if (!repo.head) return json({ message: 'Git Repository is empty.' }, 409);
+    return json({ object: { sha: repo.head } });
+  }
+  if (method === 'GET' && path.startsWith('/git/commits/')) {
+    const c = repo.commits.get(path.split('/').pop()!);
+    return c ? json({ tree: { sha: c.tree } }) : json({}, 404);
+  }
+  if (method === 'GET' && path.startsWith('/git/trees/')) {
+    const t = repo.trees.get(path.split('/').pop()!);
+    if (!t) return json({}, 404);
+    return json({
+      tree: Array.from(t.entries()).map(([p, sha]) => ({ path: p, sha, type: 'blob', url: `${BASE}/git/blobs/${sha}` })),
+    });
+  }
+  if (method === 'GET' && path.startsWith('/git/blobs/')) {
+    const b = repo.blobs.get(path.split('/').pop()!);
+    return b ? json({ content: Buffer.from(b).toString('base64'), encoding: 'base64' }) : json({}, 404);
+  }
+  if (method === 'POST' && path === '/git/blobs') {
+    const bytes = body.encoding === 'base64' ? new Uint8Array(Buffer.from(body.content, 'base64')) : new TextEncoder().encode(body.content);
+    const sha = gitBlobSha(bytes);
+    repo.blobs.set(sha, bytes);
+    repo.blobPosts++;
+    repo.postedBlobBytes += bytes.length;
+    return json({ sha }, 201);
+  }
+  if (method === 'POST' && path === '/git/trees') {
+    const base = new Map(repo.trees.get(body.base_tree) || new Map());
+    for (const e of body.tree) {
+      if (e.sha === null) base.delete(e.path);
+      else base.set(e.path, e.sha);
+    }
+    const sha = `tree${++treeCounter}`;
+    repo.trees.set(sha, base);
+    return json({ sha }, 201);
+  }
+  if (method === 'POST' && path === '/git/commits') {
+    const sha = `commit${++commitCounter}`;
+    repo.commits.set(sha, { tree: body.tree, parent: body.parents?.[0], message: body.message });
+    return json({ sha }, 201);
+  }
+  if (method === 'PATCH' && path === '/git/refs/heads/main') {
+    const c = repo.commits.get(body.sha)!;
+    if (c.parent !== repo.head) return json({ message: 'Update is not a fast forward' }, 422);
+    repo.head = body.sha;
+    repo.commitCount++;
+    return json({ object: { sha: body.sha } });
+  }
+  if (method === 'PUT' && path.startsWith('/contents/')) {
+    // 빈 저장소 초기화용
+    const filePath = decodeURIComponent(path.slice('/contents/'.length));
+    const bytes = new Uint8Array(Buffer.from(body.content, 'base64'));
+    const sha = gitBlobSha(bytes);
+    repo.blobs.set(sha, bytes);
+    const t = new Map(headTree());
+    t.set(filePath, sha);
+    const treeSha = `tree${++treeCounter}`;
+    repo.trees.set(treeSha, t);
+    const cSha = `commit${++commitCounter}`;
+    repo.commits.set(cSha, { tree: treeSha, parent: repo.head || undefined, message: body.message });
+    repo.head = cSha;
+    repo.commitCount++;
+    return json({ content: { sha } }, 201);
+  }
+  if (method === 'GET' && path.startsWith('/contents/')) {
+    const filePath = path.slice('/contents/'.length).split('/').map(decodeURIComponent).join('/');
+    const sha = headTree().get(filePath);
+    if (!sha) return json({ message: 'Not Found' }, 404);
+    return new Response(repo.blobs.get(sha)!, { status: 200 });
+  }
+  return json({ message: `unhandled ${method} ${path}` }, 500);
+}
+
+const config: GitHubConfig = {
+  owner: 'me',
+  repo: 'memo',
+  token: 't',
+  branch: 'main',
+  notesDir: 'notes',
+  isConnected: true,
+};
+
+function fileText(p: string): string {
+  const sha = headTree().get(p);
+  return sha ? new TextDecoder().decode(repo.blobs.get(sha)!) : '';
+}
+
+function bigPdfDataUrl(sizeBytes: number, seed = 7): string {
+  const bytes = Buffer.alloc(sizeBytes);
+  for (let i = 0; i < sizeBytes; i++) bytes[i] = (i * seed + 13) % 251;
+  return `data:application/pdf;base64,${bytes.toString('base64')}`;
+}
+
+function makeNote(id: string, content: string, attachments?: Record<string, AttachmentItem>): Note {
+  const now = new Date().toISOString();
+  return {
+    id,
+    projectId: 'proj-1',
+    title: `메모 ${id}`,
+    content,
+    attachments,
+    isLocalOnly: false,
+    syncStatus: 'pending',
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function resetLocal() {
+  mem.notes.clear();
+  mem.projects.clear();
+  mem.blobs.clear();
+  mem.tombstones = [];
+  const proj: Project = { id: 'proj-1', name: '업무', parentId: null, isLocalOnly: false, createdAt: '2026-01-01T00:00:00Z' } as Project;
+  mem.projects.set(proj.id, proj);
+}
+
+beforeEach(() => {
+  repo = newRepo();
+  resetLocal();
+  mem.config = config;
+  vi.stubGlobal('fetch', vi.fn(fakeFetch));
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('GitHub 동기화 v2: 첨부 분리 + 커밋 1개', () => {
+  it('첨부는 attachments/에 원본 그대로 1번만, .md에는 참조만 저장된다', async () => {
+    const pdf = bigPdfDataUrl(200_000);
+    mem.notes.set('note-aaaaaa', makeNote('note-aaaaaa', '첫 내용', {
+      'att-1': { id: 'att-1', name: '보고서.pdf', type: 'application/pdf', data: pdf, size: 200_000 },
+    }));
+
+    const s1 = await syncWithGitHub(config);
+    expect(s1.uploaded).toBe(1);
+
+    const paths = Array.from(headTree().keys());
+    const attPath = paths.find((p) => p.startsWith('attachments/'))!;
+    expect(attPath).toMatch(/^attachments\/[0-9a-f]{2}\/[0-9a-f]{64}\.pdf$/);
+    // 원본 바이트 그대로 저장 (Base64 팽창 없음)
+    expect(repo.blobs.get(headTree().get(attPath)!)!.length).toBe(200_000);
+
+    const mdPath = paths.find((p) => p.endsWith('.md'))!;
+    const md = fileText(mdPath);
+    expect(md).toContain('format: "2"');
+    expect(md).not.toContain('base64,');
+    expect(md.length).toBeLessThan(2000);
+
+    const local = mem.notes.get('note-aaaaaa');
+    expect(local.syncStatus).toBe('synced');
+    expect(local.githubFormat).toBe(2);
+    expect(local.attachments['att-1'].data).toBe(pdf); // 로컬 데이터는 그대로
+  });
+
+  it('글자만 고치면 .md만 올라가고 첨부는 다시 올라가지 않는다 (동기화 1회 = 커밋 1개)', async () => {
+    const pdf = bigPdfDataUrl(300_000);
+    mem.notes.set('note-bbbbbb', makeNote('note-bbbbbb', 'v1', {
+      'att-1': { id: 'att-1', name: 'a.pdf', type: 'application/pdf', data: pdf, size: 300_000 },
+    }));
+    await syncWithGitHub(config);
+    const commitsAfterFirst = repo.commitCount;
+    const bytesAfterFirst = repo.postedBlobBytes;
+
+    for (let i = 2; i <= 10; i++) {
+      const n = mem.notes.get('note-bbbbbb');
+      mem.notes.set('note-bbbbbb', { ...n, content: `v${i}`, syncStatus: 'pending', updatedAt: new Date(Date.now() + i * 1000).toISOString() });
+      const s = await syncWithGitHub(config);
+      expect(s.commits).toBe(1);
+      expect(s.uploadedBytes!).toBeLessThan(5000);
+    }
+    expect(repo.commitCount - commitsAfterFirst).toBe(9);
+    // 9번 수정 동안 보낸 양은 .md 몇 KB뿐
+    expect(repo.postedBlobBytes - bytesAfterFirst).toBeLessThan(9 * 5000);
+    expect(Array.from(headTree().keys()).filter((p) => p.startsWith('attachments/')).length).toBe(1);
+  });
+
+  it('변경이 없으면 커밋을 만들지 않는다', async () => {
+    mem.notes.set('note-cccccc', makeNote('note-cccccc', '내용'));
+    await syncWithGitHub(config);
+    const before = repo.commitCount;
+    const s = await syncWithGitHub(config);
+    expect(s.commits).toBe(0);
+    expect(repo.commitCount).toBe(before);
+  });
+
+  it('여러 메모를 고쳐도 커밋은 1개, 같은 파일은 한 번만 저장된다', async () => {
+    const pdf = bigPdfDataUrl(50_000);
+    for (const id of ['note-d00001', 'note-d00002', 'note-d00003']) {
+      mem.notes.set(id, makeNote(id, id, { 'att-x': { id: 'att-x', name: 'same.pdf', type: 'application/pdf', data: pdf, size: 50_000 } }));
+    }
+    await syncWithGitHub(config); // 빈 저장소 초기화 커밋 + 동기화 커밋
+    const attFiles = Array.from(headTree().keys()).filter((p) => p.startsWith('attachments/'));
+    expect(attFiles.length).toBe(1);
+    expect(Array.from(headTree().keys()).filter((p) => p.endsWith('.md')).length).toBe(3);
+    const lastCommit = repo.commits.get(repo.head!)!;
+    expect(lastCommit.message).toContain('메모 3개');
+  });
+
+  it('첨부를 편집하면 새 파일이 올라가고 안 쓰는 예전 파일은 정리된다', async () => {
+    mem.notes.set('note-eeeeee', makeNote('note-eeeeee', 'x', {
+      'att-1': { id: 'att-1', name: 'a.pdf', type: 'application/pdf', data: bigPdfDataUrl(10_000, 3), size: 10_000 },
+    }));
+    await syncWithGitHub(config);
+    const oldAtt = Array.from(headTree().keys()).find((p) => p.startsWith('attachments/'))!;
+
+    const n = mem.notes.get('note-eeeeee');
+    n.attachments['att-1'] = { ...n.attachments['att-1'], data: bigPdfDataUrl(10_000, 5) };
+    mem.notes.set('note-eeeeee', { ...n, syncStatus: 'pending', updatedAt: new Date(Date.now() + 5000).toISOString() });
+    await syncWithGitHub(config);
+
+    const attFiles = Array.from(headTree().keys()).filter((p) => p.startsWith('attachments/'));
+    expect(attFiles.length).toBe(1);
+    expect(attFiles[0]).not.toBe(oldAtt);
+  });
+
+  it('다른 기기: 작은 첨부는 바로 받고, 큰 첨부는 열 때 받는다', async () => {
+    const small = bigPdfDataUrl(20_000);
+    const large = bigPdfDataUrl(11 * 1024 * 1024, 11);
+    mem.notes.set('note-ffffff', makeNote('note-ffffff', '본문', {
+      's': { id: 's', name: 'small.pdf', type: 'application/pdf', data: small, size: 20_000 },
+      'l': { id: 'l', name: 'large.pdf', type: 'application/pdf', data: large, size: 11 * 1024 * 1024 },
+    }));
+    await syncWithGitHub(config);
+
+    // 두 번째 기기 시뮬레이션: 로컬 비움
+    resetLocal();
+    const s = await syncWithGitHub(config);
+    expect(s.downloaded).toBe(1);
+    const got = mem.notes.get('note-ffffff');
+    expect(got.content).toBe('본문');
+    expect(got.attachments.s.data).toBe(small);
+    expect(got.attachments.l.data).toMatch(/^idb-blob:sha256:[0-9a-f]{64}\.pdf$/);
+    expect(mem.blobs.size).toBe(0); // 아직 안 받음
+
+    // 열 때(바이트 요청 시) GitHub에서 받아 로컬에 저장
+    const bytes = await resolveBytesFromDataOrUrl(got.attachments.l.data);
+    expect(bytes.length).toBe(11 * 1024 * 1024);
+    expect(mem.blobs.size).toBe(1);
+
+    // 두 번째 기기에서 글자만 고쳐 올려도 첨부는 다시 안 올라감
+    const before = repo.postedBlobBytes;
+    mem.notes.set('note-ffffff', { ...got, content: '본문2', syncStatus: 'pending', updatedAt: new Date(Date.now() + 9000).toISOString() });
+    await syncWithGitHub(config);
+    expect(repo.postedBlobBytes - before).toBeLessThan(5000);
+    expect(Array.from(headTree().keys()).filter((p) => p.startsWith('attachments/')).length).toBe(2);
+  });
+
+  it('예전 방식(첨부 내장) 메모도 읽히고, 다음 업로드 때 새 방식으로 바뀐다', async () => {
+    const pdf = bigPdfDataUrl(30_000);
+    const legacyNote = makeNote('note-gggggg', '예전 메모', {
+      'att-1': { id: 'att-1', name: 'old.pdf', type: 'application/pdf', data: pdf, size: 30_000 },
+    });
+    const legacyMd = serializeNoteToMarkdown(legacyNote, '업무');
+    expect(legacyMd).not.toContain('format:');
+    // 원격에 예전 방식 파일을 직접 넣어둠
+    await fakeFetch(`${BASE}/contents/notes/%EC%97%85%EB%AC%B4/x_gggggg.md`, {
+      method: 'PUT',
+      body: JSON.stringify({ message: 'legacy', content: Buffer.from(legacyMd).toString('base64') }),
+    });
+
+    await syncWithGitHub(config);
+    const got = mem.notes.get('note-gggggg');
+    expect(got.attachments['att-1'].data).toBe(pdf);
+    expect(got.githubFormat).toBeUndefined();
+
+    mem.notes.set('note-gggggg', { ...got, content: '수정', syncStatus: 'pending', updatedAt: new Date(Date.now() + 9000).toISOString() });
+    await syncWithGitHub(config);
+    const md = fileText(Array.from(headTree().keys()).find((p) => p.endsWith('.md'))!);
+    expect(md).toContain('format: "2"');
+    expect(md).not.toContain('base64,');
+    expect(mem.notes.get('note-gggggg').githubFormat).toBe(2);
+  });
+
+  it('90MB 이상 첨부는 기기 전용으로 두고 메모 글자는 동기화된다', async () => {
+    const huge = 'data:application/octet-stream;base64,' + Buffer.alloc(90 * 1024 * 1024 + 10).toString('base64');
+    mem.notes.set('note-hhhhhh', makeNote('note-hhhhhh', '큰 파일 메모', {
+      'big': { id: 'big', name: 'huge.bin', type: 'application/octet-stream', data: huge, size: 90 * 1024 * 1024 + 10 },
+    }));
+    const s = await syncWithGitHub(config);
+    expect(s.uploaded).toBe(1);
+    expect(s.warnings!.some((w) => w.includes('이 기기에만'))).toBe(true);
+    expect(Array.from(headTree().keys()).some((p) => p.startsWith('attachments/'))).toBe(false);
+    const md = fileText(Array.from(headTree().keys()).find((p) => p.endsWith('.md'))!);
+    const parsed = parseMarkdownToNote(md);
+    expect(parsed.attachments!.big.deviceOnly).toBe(true);
+    expect(parsed.attachments!.big.data).toBe('');
+    // 원본 기기의 데이터는 유지
+    expect(mem.notes.get('note-hhhhhh').attachments.big.data).toBe(huge);
+  });
+
+  it('다른 기기가 먼저 커밋해 브랜치가 앞서 있으면 다시 받아 재시도한다', async () => {
+    mem.notes.set('note-iiiiii', makeNote('note-iiiiii', 'a'));
+    await syncWithGitHub(config);
+
+    const realFetch = fakeFetch;
+    let injected = false;
+    vi.stubGlobal('fetch', vi.fn(async (input: any, init?: any) => {
+      const method = (init?.method || 'GET').toUpperCase();
+      if (!injected && method === 'POST' && String(input).endsWith('/git/commits')) {
+        injected = true;
+        // 그 사이 다른 기기 커밋 발생
+        await realFetch(`${BASE}/contents/notes/other.md`, {
+          method: 'PUT',
+          body: JSON.stringify({ message: 'other device', content: Buffer.from('---\nid: "note-zzzzzz"\ntitle: "다른"\n---\n\n다른 기기').toString('base64') }),
+        });
+      }
+      return realFetch(input, init);
+    }));
+
+    const n = mem.notes.get('note-iiiiii');
+    mem.notes.set('note-iiiiii', { ...n, content: 'b', syncStatus: 'pending', updatedAt: new Date(Date.now() + 5000).toISOString() });
+    await syncWithGitHub(config);
+    expect(mem.notes.get('note-iiiiii').syncStatus).toBe('synced');
+    expect(headTree().has('notes/other.md')).toBe(true);
+    expect(mem.notes.has('note-zzzzzz')).toBe(true);
+  });
+});
