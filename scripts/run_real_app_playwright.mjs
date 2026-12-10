@@ -120,7 +120,7 @@ async function run() {
     const todayUTC = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
     const targetUTC = Date.UTC(2026, 10, 27); // 2026-11-27
     const expectedDaysNum = Math.round((targetUTC - todayUTC) / 86400000);
-    const expectedG4Text = `${expectedDaysNum}일`;
+    const expectedG4Text = expectedDaysNum < 0 ? `지남 ${-expectedDaysNum}일` : `${expectedDaysNum}일`;
 
     console.log('\n[3/6] 실제 앱 초기화 및 IndexedDB 시딩...');
     await page.goto(server.url, { waitUntil: 'domcontentloaded' });
@@ -128,7 +128,7 @@ async function run() {
     // IndexedDB에 테스트 프로젝트 및 2개 메모(비용 관리표 메모, 일반 텍스트 메모) 시딩
     await page.evaluate(async ({ dataUrl }) => {
       const DB_NAME = 'MyMemo_DB';
-      const DB_VERSION = 1;
+      const DB_VERSION = 2;
 
       await new Promise((resolve, reject) => {
         const req = indexedDB.open(DB_NAME, DB_VERSION);
@@ -144,6 +144,9 @@ async function run() {
           }
           if (!db.objectStoreNames.contains('settings')) {
             db.createObjectStore('settings');
+          }
+          if (!db.objectStoreNames.contains('attachment_blobs')) {
+            db.createObjectStore('attachment_blobs');
           }
         };
         req.onsuccess = (e) => {

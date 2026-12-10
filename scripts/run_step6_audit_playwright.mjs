@@ -316,12 +316,13 @@ async function run() {
     await page.goto(`http://localhost:${PORT}/`, { waitUntil: 'domcontentloaded' });
     await page.evaluate(async ({ atts, content }) => {
       await new Promise((resolve, reject) => {
-        const req = indexedDB.open('MyMemo_DB', 1);
+        const req = indexedDB.open('MyMemo_DB', 2);
         req.onupgradeneeded = (e) => {
           const db = e.target.result;
           if (!db.objectStoreNames.contains('projects')) db.createObjectStore('projects', { keyPath: 'id' });
           if (!db.objectStoreNames.contains('notes')) { const s = db.createObjectStore('notes', { keyPath: 'id' }); s.createIndex('by-project', 'projectId'); s.createIndex('by-updated', 'updatedAt'); }
           if (!db.objectStoreNames.contains('settings')) db.createObjectStore('settings');
+          if (!db.objectStoreNames.contains('attachment_blobs')) db.createObjectStore('attachment_blobs');
         };
         req.onsuccess = (e) => {
           const db = e.target.result;
