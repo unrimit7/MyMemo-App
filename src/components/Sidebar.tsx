@@ -270,7 +270,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
           if (!draggedFolderId || draggedFolderId === project.id) return;
           if (isDescendant(draggedFolderId, project.id)) return;
 
-          const rect = e.currentTarget.getBoundingClientRect();
+          // 펼쳐진 하위 폴더까지 포함한 전체 높이가 아니라 폴더 한 줄의 높이로 위치를 계산한다
+          const row = e.currentTarget.querySelector(':scope > [data-folder-row]') as HTMLElement | null;
+          const rect = (row ?? e.currentTarget).getBoundingClientRect();
+          if (e.clientY < rect.top || e.clientY > rect.bottom) {
+            // 하위 폴더 사이 빈틈 등 폴더 줄 밖이면 드롭 대상으로 잡지 않는다
+            if (dragOverInfo?.id === project.id) setDragOverInfo(null);
+            return;
+          }
           const relY = (e.clientY - rect.top) / rect.height;
 
           let position: 'before' | 'after' | 'inside';
@@ -324,6 +331,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
 
         <div
+          data-folder-row
           className={`group flex items-center justify-between rounded-lg text-sm transition-all pr-1.5 relative cursor-grab active:cursor-grabbing ${
             dragPosition === 'inside' || isFileDragOver
               ? 'bg-indigo-600/30 border-2 border-dashed border-indigo-400 text-white font-bold ring-2 ring-indigo-500/20'
