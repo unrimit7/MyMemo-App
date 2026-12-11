@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useCtrlWheelZoom } from '../hooks/useCtrlWheelZoom';
 import {
   X,
   Download,
@@ -178,6 +179,9 @@ export const DocxViewerModal: React.FC<DocxViewerModalProps> = ({
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [isOpen, onClose]);
+
+  // 보기 영역 위 Ctrl+휠은 브라우저 대신 문서 배율만 바꾼다 (버튼과 같은 범위)
+  useCtrlWheelZoom(scrollRef, setZoom, { min: 0.6, max: 1.8, enabled: isOpen });
 
   if (!isOpen) return null;
 

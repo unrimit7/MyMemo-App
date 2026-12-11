@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useCtrlWheelZoom } from '../hooks/useCtrlWheelZoom';
 import { 
   X, 
   Search, 
@@ -200,6 +201,9 @@ export const ExcelViewerModal: React.FC<ExcelViewerModalProps> = ({
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [isOpen, onClose, toggleFullscreen]);
+
+  // 보기 영역 위 Ctrl+휠은 브라우저 대신 문서 배율만 바꾼다 (버튼과 같은 범위)
+  useCtrlWheelZoom(containerRef, setZoom, { min: 0.7, max: 1.6, enabled: isOpen });
 
   if (!isOpen) return null;
 

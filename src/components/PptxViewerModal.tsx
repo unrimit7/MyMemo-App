@@ -13,8 +13,11 @@ import {
   Sidebar,
   ImageIcon,
   Layout,
-  List
+  List,
+  ZoomIn,
+  ZoomOut
 } from 'lucide-react';
+import { useCtrlWheelZoom, clampZoom } from '../hooks/useCtrlWheelZoom';
 import {
   parsePptxPresentation,
   type PptxPresentation,
@@ -75,6 +78,10 @@ export const PptxViewerModal: React.FC<PptxViewerModalProps> = ({
     return () => ro.disconnect();
   }, [isOpen, showSidebar]);
 
+  // 슬라이드 확대 배율 (1 = 화면에 맞춤). 슬라이드 위 Ctrl+휠도 이 배율을 바꾼다
+  const [zoom, setZoom] = useState<number>(1);
+  useCtrlWheelZoom(stageRef, setZoom, { min: 1, max: 3, enabled: isOpen && !!presentation && renderMode === 'canvas' });
+
   const containerRef = useRef<HTMLDivElement>(null);
   const floating = useFloatingWindow({ id: 'pptx-viewer', defaultWidth: 940, defaultHeight: 820 });
 
@@ -91,6 +98,7 @@ export const PptxViewerModal: React.FC<PptxViewerModalProps> = ({
         if (!isMounted) return;
         setPresentation(pres);
         setCurrentSlideIndex(0);
+        setZoom(1);
         setLoading(false);
       })
       .catch((err) => {
@@ -206,6 +214,8 @@ export const PptxViewerModal: React.FC<PptxViewerModalProps> = ({
   }
 
   // 2D 캔버스 요소 렌더러 (한쇼/파워포인트 원본 레이아웃 복원) — 메모 카드와 같은 공통 렌더러 사용
+  const zoomed = zoom > 1 && renderMode === 'canvas';
+
   const renderCanvasElement = (el: PptxSlideElement, isDark: boolean) => renderPptxSlideElement(el, isDark, setLightboxImage);
 
   return (
@@ -505,17 +515,32 @@ export const PptxViewerModal: React.FC<PptxViewerModalProps> = ({
                   >
                     {isDarkMode ? '다크 테마' : '화이트 테마'}
                   </button>
+                  {renderMode === 'canvas' && (
+                    <div className="flex items-center bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+                      <button type="button" onClick={() => setZoom((z) => clampZoom(z - 0.25, 1, 3))} disabled={zoom <= 1} className="p-1 rounded text-slate-300 hover:bg-slate-800 disabled:opacity-40 cursor-pointer" title="축소 (Ctrl+휠 아래)">
+                        <ZoomOut size={12} />
+                      </button>
+                      <button type="button" onClick={() => setZoom(1)} className="w-11 text-center text-[11px] font-bold text-slate-200 cursor-pointer" title="화면에 맞춤">
+                        {Math.round(zoom * 100)}%
+                      </button>
+                      <button type="button" onClick={() => setZoom((z) => clampZoom(z + 0.25, 1, 3))} disabled={zoom >= 3} className="p-1 rounded text-slate-300 hover:bg-slate-800 disabled:opacity-40 cursor-pointer" title="확대 (Ctrl+휠 위)">
+                        <ZoomIn size={12} />
+                      </button>
+                    </div>
+                  )}
                   <span className="text-slate-500 hidden sm:inline">단축키: ← / → / Space</span>
                 </div>
               </div>
             )}
 
             {/* 슬라이드 렌더링 영역 */}
-            <div ref={stageRef} className="flex-1 flex items-center justify-center p-2 sm:p-4 overflow-hidden">
+            <div ref={stageRef} className={`flex-1 flex p-2 sm:p-4 ${zoomed ? 'overflow-auto' : 'items-center justify-center overflow-hidden'}`}>
               {currentSlide ? (
                 renderMode === 'canvas' && currentSlide.elements && currentSlide.elements.length > 0 ? (
                   /* 1. 한쇼/파워포인트 원본 2차원 절대 좌표 캔버스 렌더링 */
-                  <div className="flex flex-col items-center justify-center w-full">
+                  <div className={zoomed ? 'm-auto flex flex-col items-center w-max min-w-full' : 'flex flex-col items-center justify-center w-full'}>
+                    {/* 확대 시 스크롤 영역 크기를 잡아 주는 틀 (슬라이드는 transform으로 확대) */}
+                    <div style={{ width: `${Math.round(canvasW * zoom)}px`, height: `${Math.round(canvasH * zoom)}px`, flexShrink: 0 }}>
                     <div
                       data-testid="pptx-slide-canvas"
                       data-slide-index={currentSlideIndex}
@@ -523,8 +548,10 @@ export const PptxViewerModal: React.FC<PptxViewerModalProps> = ({
                         aspectRatio: `${slideAspect}`,
                         width: `${Math.round(canvasW)}px`,
                         height: `${Math.round(canvasH)}px`,
-                        maxWidth: '100%',
-                        maxHeight: '100%',
+                        maxWidth: zoomed ? undefined : '100%',
+                        maxHeight: zoomed ? undefined : '100%',
+                        transform: zoomed ? `scale(${zoom})` : undefined,
+                        transformOrigin: 'top left',
                         backgroundColor: currentSlide.backgroundColor || (isDarkMode ? '#0F172A' : '#FFFFFF'),
                       }}
                       className={`rounded-2xl shadow-2xl relative overflow-hidden select-text border transition-all ${
@@ -543,6 +570,7 @@ export const PptxViewerModal: React.FC<PptxViewerModalProps> = ({
 
                     {/* 모든 2D 엘리먼트 (도형, 표, 이미지, 차트) 좌표 배치 */}
                     {currentSlide.elements.map((el) => renderCanvasElement(el, isDarkMode))}
+                  </div>
                   </div>
                   {currentSlide.notes && !isSlideShow && (
                     <div className="mt-3 p-3 bg-slate-900/90 border border-slate-700/80 rounded-xl text-xs text-slate-200 max-w-2xl w-full shadow-lg">
