@@ -872,7 +872,10 @@ export function renderAttachmentsInHtml(
       }
 
       // alt 속성에 지정된 크기 옵션 파싱 (예: ![사진|작게], ![사진|보통], ![사진|300], ![사진|50%])
-      let widthStyle = '';
+      // 가로 상한은 감싸는 span에, 세로 상한은 img에 직접 준다. img에 width:100%를 주면
+      // CSS 기본 max-height(460px)와 겹쳐 세로로 찌그러지므로 width/height는 auto로 둔다.
+      let wrapMaxWidth = '100%';
+      let imgMaxHeight = ''; // 비우면 .markdown-preview img의 기본 상한(460px)을 따른다
       const fullTag = `${pre} ${post}`;
       const altMatch = fullTag.match(/alt=["']([^"']*)["']/i);
       let cleanAlt = att.name;
@@ -884,24 +887,25 @@ export function renderAttachmentsInHtml(
           cleanAlt = rawAlt.slice(0, pipeIdx).trim() || att.name;
           const sizeSpec = rawAlt.slice(pipeIdx + 1).trim().toLowerCase();
           if (sizeSpec === '작게' || sizeSpec === 'small' || sizeSpec === 's') {
-            widthStyle = 'max-width: 180px; max-height: 260px; width: auto; height: auto; display: block;';
+            wrapMaxWidth = '180px'; imgMaxHeight = '260px';
           } else if (sizeSpec === '보통' || sizeSpec === '중간' || sizeSpec === 'medium' || sizeSpec === 'm') {
-            widthStyle = 'max-width: 340px; max-height: 480px; width: auto; height: auto; display: block;';
+            wrapMaxWidth = '340px'; imgMaxHeight = '480px';
           } else if (sizeSpec === '크게' || sizeSpec === 'large' || sizeSpec === 'l') {
-            widthStyle = 'max-width: 560px; max-height: 750px; width: auto; height: auto; display: block;';
+            wrapMaxWidth = '560px'; imgMaxHeight = '750px';
           } else if (sizeSpec === '전체' || sizeSpec === 'full' || sizeSpec === '100%') {
-            widthStyle = 'max-width: 100%; max-height: none; width: auto; height: auto; display: block;';
+            wrapMaxWidth = '100%'; imgMaxHeight = 'none';
           } else if (/^\d+(px)?$/.test(sizeSpec)) {
             const pxVal = parseInt(sizeSpec.replace('px', ''), 10);
-            widthStyle = `max-width: ${pxVal}px; max-height: ${Math.round(pxVal * 1.6)}px; width: auto; height: auto; display: block;`;
+            wrapMaxWidth = `${pxVal}px`; imgMaxHeight = `${Math.round(pxVal * 1.6)}px`;
           } else if (/^\d+%$/.test(sizeSpec)) {
-            widthStyle = `max-width: ${sizeSpec}; max-height: none; width: auto; height: auto; display: block;`;
+            wrapMaxWidth = sizeSpec; imgMaxHeight = 'none';
           }
         }
       }
+      const imgStyle = `max-width: 100%;${imgMaxHeight ? ` max-height: ${imgMaxHeight};` : ''} width: auto; height: auto; display: block;`;
 
-      return `<span class="relative inline-block group my-3 note-image-wrapper align-middle" style="${widthStyle || 'max-width: 100%;'}">
-        <img ${pre}src="${att.data}" alt="${cleanAlt}" style="width: 100%; height: auto; display: block;" class="rounded-xl border border-slate-800 shadow-md cursor-zoom-in hover:opacity-95 transition-opacity note-image" data-att-id="${attId}"${post} />
+      return `<span class="relative inline-block group my-3 note-image-wrapper align-middle" style="max-width: ${wrapMaxWidth};">
+        <img ${pre}src="${att.data}" alt="${cleanAlt}" style="${imgStyle}" class="rounded-xl border border-slate-800 shadow-md cursor-zoom-in hover:opacity-95 transition-opacity note-image" data-att-id="${attId}"${post} />
         <button type="button" class="img-btn-edit absolute top-2 right-2 bg-slate-900/90 hover:bg-indigo-600 text-slate-200 hover:text-white px-2 py-1 rounded-lg text-xs font-bold shadow-lg border border-slate-700/80 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity backdrop-blur-xs cursor-pointer" data-att-id="${attId}" data-file-name="${cleanAlt}" title="이미지 편집 (그리기, 자르기, 영역 이동, 모자이크, 텍스트)">
           ✏️ 편집
         </button>
