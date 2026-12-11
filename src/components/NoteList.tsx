@@ -73,6 +73,7 @@ export const NoteList: React.FC<NoteListProps> = ({
   onOpenFloatingNote,
 }) => {
   const [internalSearchQuery, setInternalSearchQuery] = useState('');
+  const canDragCards = typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: fine)').matches;
   const searchQuery = externalSearchQuery !== undefined ? externalSearchQuery : internalSearchQuery;
   const setSearchQuery = (val: string) => {
     if (onSearchQueryChange) {
@@ -149,6 +150,8 @@ export const NoteList: React.FC<NoteListProps> = ({
         isDragOverList ? 'ring-2 ring-indigo-500 ring-inset bg-indigo-950/20' : ''
       }`}
       onDragOver={(e) => {
+        // 메모 카드를 끌 때는 목록 자체가 드롭 대상이 아니다 (폴더로만 옮긴다)
+        if (e.dataTransfer.types.includes('text/mymemo-note-id')) return;
         e.preventDefault();
         e.stopPropagation();
         setIsDragOverList(true);
@@ -369,6 +372,12 @@ export const NoteList: React.FC<NoteListProps> = ({
               <div
                 key={note.id}
                 onClick={() => onSelectNote(note.id)}
+                // 마우스 환경에서만 카드를 끌어 왼쪽 폴더로 옮길 수 있게 한다 (터치 스크롤·길게 누르기 방해 방지)
+                draggable={canDragCards}
+                onDragStart={(e) => {
+                  e.dataTransfer.setData('text/mymemo-note-id', note.id);
+                  e.dataTransfer.effectAllowed = 'move';
+                }}
                 className={`group relative p-3 rounded-xl border text-left cursor-pointer transition-all ${
                   isSelected
                     ? 'bg-slate-800/90 border-indigo-500/50 shadow-sm'

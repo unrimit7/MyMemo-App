@@ -3105,6 +3105,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         isDragOverEditor ? 'ring-2 ring-indigo-500 ring-inset bg-indigo-950/20' : ''
       }`}
       onDragOver={(e) => {
+        // 메모 카드를 폴더로 옮기는 중에는 편집기를 드롭 대상으로 만들지 않는다
+        if (e.dataTransfer.types.includes('text/mymemo-note-id')) return;
         e.preventDefault();
         e.stopPropagation();
         setIsDragOverEditor(true);

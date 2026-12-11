@@ -640,6 +640,15 @@ export function App() {
     setTimeout(() => setSyncToast(null), 3500);
   };
 
+  // 메모 카드를 사이드바 폴더로 끌어다 놓았을 때: 편집기 폴더 경로 선택과 같은 방식(제목 접두어 갱신 포함)으로 옮긴다
+  // 보고 있던 폴더 화면은 그대로 두어 여러 메모를 이어서 옮길 수 있게 한다
+  const handleMoveNoteToProject = (noteId: string, projectId: string) => {
+    const note = notes.find((n) => n.id === noteId);
+    if (!note || note.projectId === projectId) return;
+    const newTitle = updateTitleWithFolderPath(note.title, getFolderHierarchyPath(projectId, projects));
+    handleUpdateNote({ projectId, title: newTitle }, noteId, { keepActiveProject: true });
+  };
+
   // 프로젝트(폴더) 드래그 앤 드롭 이동 및 순서 변경 핸들러
   const handleMoveProject = async (
     draggedId: string,
@@ -1308,7 +1317,11 @@ export function App() {
   };
 
   // 메모 내용 수정 핸들러 (수정 3초 후 자동 동기화 예약)
-  const handleUpdateNote = async (updated: Partial<Note>, specificNoteId?: string) => {
+  const handleUpdateNote = async (
+    updated: Partial<Note>,
+    specificNoteId?: string,
+    options?: { keepActiveProject?: boolean }
+  ) => {
     const targetNoteId = specificNoteId || calendarPreviewNoteId || activeNoteId;
     const targetNote = notes.find((n) => n.id === targetNoteId);
     if (!targetNote) return;
@@ -1319,7 +1332,7 @@ export function App() {
       if (targetProj) {
         setSyncToast(`📁 메모가 '${targetProj.name}' 폴더로 이동되었습니다.`);
         setTimeout(() => setSyncToast(null), 3000);
-        if (activeProjectId !== 'ALL' && !isCalendarOpen) {
+        if (activeProjectId !== 'ALL' && !isCalendarOpen && !options?.keepActiveProject) {
           setActiveProjectId(updated.projectId);
           localStorage.setItem('mymemo_active_project_id', updated.projectId);
         }
@@ -1792,6 +1805,7 @@ export function App() {
         onInstallApp={handleInstallApp}
         externalAddTarget={externalAddTarget}
         onDropFilesToProject={handleDropFilesToProject}
+        onMoveNoteToProject={handleMoveNoteToProject}
         isCollapsed={isSidebarCollapsed}
         onToggleCollapse={toggleSidebar}
         pendingCount={pendingCount}

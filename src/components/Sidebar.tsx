@@ -46,6 +46,7 @@ interface SidebarProps {
   canInstall?: boolean;
   externalAddTarget?: { parentId: string | null; key: number } | null;
   onDropFilesToProject?: (projectId: string, files: FileList) => void;
+  onMoveNoteToProject?: (noteId: string, projectId: string) => void;
   isCollapsed?: boolean;
   onToggleCollapse?: () => void;
   pendingCount?: number;
@@ -77,6 +78,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   canInstall,
   externalAddTarget,
   onDropFilesToProject,
+  onMoveNoteToProject,
   isCollapsed,
   onToggleCollapse,
   pendingCount,
@@ -260,6 +262,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           e.preventDefault();
           e.stopPropagation();
 
+          // 메모 카드를 폴더 위로 끌어온 경우
+          if (e.dataTransfer.types.includes('text/mymemo-note-id')) {
+            e.dataTransfer.dropEffect = 'move';
+            if (dragOverFolderId !== project.id) setDragOverFolderId(project.id);
+            return;
+          }
+
           // 외부 파일 드롭 처리
           if (e.dataTransfer.types.includes('Files') && !draggedFolderId) {
             setDragOverFolderId(project.id);
@@ -300,6 +309,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
         onDrop={(e) => {
           e.preventDefault();
           e.stopPropagation();
+
+          const noteId = e.dataTransfer.getData('text/mymemo-note-id');
+          if (noteId) {
+            setDragOverFolderId(null);
+            onMoveNoteToProject?.(noteId, project.id);
+            return;
+          }
 
           if (e.dataTransfer.files && e.dataTransfer.files.length > 0 && onDropFilesToProject) {
             setDragOverFolderId(null);
