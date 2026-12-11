@@ -673,6 +673,72 @@ async function syncWithGitHubOnce(config: GitHubConfig): Promise<SyncSummary> {
     return true;
   };
 
+  const sanitizeFolderName = (name: string) => name.replace(/[\/\\:*?"<>|]/g, '_');
+
+  /** 원격 폴더 경로(예: '공부/GitHub')에 해당하는 로컬 폴더 id를 찾고, 없으면 만듭니다. 삭제된 폴더명이면 null */
+  const resolveProjectIdForSegments = async (segments: string[]): Promise<string | null> => {
+    let parentId: string | null = null;
+    for (const segName of segments) {
+      let found = projects.find(
+        (p) => (p.name === segName || sanitizeFolderName(p.name) === segName) && (p.parentId || null) === parentId
+      );
+      if (!found) {
+        if (deletedProjNameSet.has(segName)) return null;
+        found = {
+          id: `proj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: segName,
+          parentId: parentId,
+          isLocalOnly: false,
+          createdAt: new Date().toISOString(),
+        };
+        await saveProject(found);
+        projects.push(found);
+      }
+      parentId = found.id;
+    }
+    return parentId;
+  };
+
+  /** 폴더 경로에 해당하는 기존 로컬 폴더 id (만들지 않음, 없으면 null) */
+  const findExistingProjectIdForSegments = (segments: string[]): string | null => {
+    let parentId: string | null = null;
+    for (const segName of segments) {
+      const found = projects.find(
+        (p) => (p.name === segName || sanitizeFolderName(p.name) === segName) && (p.parentId || null) === parentId
+      );
+      if (!found) return null;
+      parentId = found.id;
+    }
+    return parentId;
+  };
+
+  /** 원격 메모의 폴더 경로 (frontmatter folder 우선, 없으면 파일 경로에서 계산) */
+  const remoteFolderSegments = (parsed: ReturnType<typeof parseMarkdownToNote>, path: string): string[] => {
+    const fromFm = (parsed.folder || '').replace(/\\"/g, '"').split('/').filter(Boolean);
+    if (fromFm.length > 0) return fromFm;
+    const segs = path.slice(notesDir.length).replace(/^\//, '').split('/');
+    segs.pop();
+    return segs.filter(Boolean);
+  };
+
+  /**
+   * 다른 기기에서 폴더를 옮긴 메모라면 이 기기에서도 같은 폴더로 옮깁니다.
+   * (기기 전용 폴더의 메모는 건드리지 않음, 폴더를 확정할 수 없으면 그대로 둠)
+   */
+  const applyRemoteFolder = async (target: Note, parsed: ReturnType<typeof parseMarkdownToNote>, path: string) => {
+    if (target.isLocalOnly || isChainLocalOnly(target.projectId)) return;
+    const segments = remoteFolderSegments(parsed, path);
+    if (segments.length === 0) return;
+    const remoteFolderPath = segments.join('/');
+    if (getProjectFolderPath(target.projectId, projects) === remoteFolderPath) return;
+    // '기타'는 폴더를 찾지 못한 메모의 표시용 경로이므로 실제 폴더가 없으면 이동하지 않음
+    if (remoteFolderPath === '기타' && !projects.some((p) => !p.parentId && p.name === '기타')) return;
+    const newProjectId = await resolveProjectIdForSegments(segments);
+    if (newProjectId && !isChainLocalOnly(newProjectId)) {
+      target.projectId = newProjectId;
+    }
+  };
+
   /** 원격 메모 내용을 로컬 메모에 반영 (첨부는 해시 참조를 이 기기용으로 변환) */
   const applyRemoteToNote = async (
     target: Note,
@@ -682,6 +748,7 @@ async function syncWithGitHubOnce(config: GitHubConfig): Promise<SyncSummary> {
     withTitle: boolean = true
   ) => {
     if (withTitle) target.title = parsed.title || target.title;
+    await applyRemoteFolder(target, parsed, path);
     target.content = parsed.content;
     target.attachments = await materializeRemoteAttachments(config, parsed.attachments, target.attachments);
     target.githubSha = sha;
@@ -768,9 +835,24 @@ async function syncWithGitHubOnce(config: GitHubConfig): Promise<SyncSummary> {
         }
         await queueNoteUpload(note, folderPath, expectedPath);
       } else if (!isLocalPending && !isRemoteChanged && remotePath !== expectedPath) {
-        // [경우 D] 내용은 같고 폴더 이동/이름 변경으로 경로만 바뀐 경우
-        batch.delete(remotePath);
-        await queueNoteUpload(note, folderPath, expectedPath);
+        // [경우 D] 이 기기에서 수정하지 않았는데 원격 경로와 이 기기의 경로가 다른 경우
+        const remoteSegs = remotePath.slice(notesDir.length).replace(/^\//, '').split('/');
+        const remoteFileName = remoteSegs.pop() || '';
+        const remoteFolderId = findExistingProjectIdForSegments(remoteSegs.filter(Boolean));
+        const sameTitleFile = remoteFileName === expectedPath.split('/').pop();
+        if (remoteFolderId && remoteFolderId !== note.projectId && sameTitleFile && !isChainLocalOnly(remoteFolderId)) {
+          // D-1) 원격 폴더가 이 기기에도 그대로 있으면, 다른 기기에서 메모를 옮긴 것 → 이 기기도 원격 폴더로 맞춤
+          //      (예전 버전에서 폴더 이동이 다른 기기에 반영되지 않아 기기마다 다른 폴더에 보이던 문제 복구)
+          note.projectId = remoteFolderId;
+          note.githubPath = remotePath;
+          note.syncStatus = 'synced';
+          await saveNote(note);
+          summary.downloaded++;
+        } else {
+          // D-2) 이 기기에서 폴더 이름을 바꾸거나 폴더를 옮겨 경로가 바뀐 경우 → 원격 파일도 새 경로로 이동
+          batch.delete(remotePath);
+          await queueNoteUpload(note, folderPath, expectedPath);
+        }
       } else if (isLocalPending && isRemoteChanged) {
         // [경우 C] 양쪽에서 동시에 수정된 경우: 더 최신 쪽 반영
         const parsed = await fetchRemoteNote(remoteFile.url);
@@ -863,33 +945,11 @@ async function syncWithGitHubOnce(config: GitHubConfig): Promise<SyncSummary> {
       }
     }
 
-    const folderSegments = path.slice(notesDir.length).replace(/^\//, '').split('/');
-    folderSegments.pop();
-
-    let parentId: string | null = null;
+    const folderSegments = remoteFolderSegments(parsed, path);
     if (folderSegments.length === 0) {
       folderSegments.push('빠른 메모');
     }
-
-    for (let i = 0; i < Math.min(folderSegments.length, 3); i++) {
-      const segName = folderSegments[i];
-      let found = projects.find((p) => p.name === segName && (p.parentId || null) === parentId);
-      if (!found) {
-        if (deletedProjNameSet.has(segName)) {
-          break;
-        }
-        found = {
-          id: `proj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          name: segName,
-          parentId: parentId,
-          isLocalOnly: false,
-          createdAt: new Date().toISOString(),
-        };
-        await saveProject(found);
-        projects.push(found);
-      }
-      parentId = found.id;
-    }
+    const parentId = await resolveProjectIdForSegments(folderSegments);
 
     const targetProjectId = parentId || 'proj-default';
 

@@ -447,4 +447,67 @@ describe('GitHub 동기화 v2: 첨부 분리 + 커밋 1개', () => {
     expect(mem.notes.get('note-jjjjjj').attachments['att-1'].data).toBe(pdf);
     expect(repo.commits.get(repo.head!)!.parent).toBe(commitSha);
   });
+
+  it('한 기기에서 메모를 다른 폴더로 옮기면 다른 기기에서도 같은 폴더로 옮겨진다', async () => {
+    const study = { id: 'proj-study', name: '공부', parentId: null, isLocalOnly: false, createdAt: '2026-01-01T00:00:00Z' };
+    const gh = { id: 'proj-gh', name: 'GitHub', parentId: 'proj-study', isLocalOnly: false, createdAt: '2026-01-01T00:00:00Z' };
+    mem.projects.set(study.id, study);
+    mem.projects.set(gh.id, gh);
+    mem.notes.set('note-mmmmmm', makeNote('note-mmmmmm', '옮길 메모'));
+    await syncWithGitHub(config);
+
+    // 기기 B 상태 저장 (아직 '업무' 폴더)
+    const deviceB = new Map(Array.from(mem.notes.entries()).map(([k, v]) => [k, structuredClone(v)]));
+
+    // 기기 A: 공부/GitHub로 이동 (앱의 이동과 같이 제목 접두어 변경 + 대기 상태)
+    const n = mem.notes.get('note-mmmmmm');
+    mem.notes.set('note-mmmmmm', { ...n, projectId: 'proj-gh', title: '[공부-GitHub] 옮길 메모', syncStatus: 'pending', updatedAt: new Date(Date.now() + 5000).toISOString() });
+    await syncWithGitHub(config);
+    expect(Array.from(headTree().keys()).some((p) => p.startsWith('notes/공부/GitHub/'))).toBe(true);
+
+    // 기기 B 동기화
+    mem.notes.clear();
+    for (const [k, v] of deviceB) mem.notes.set(k, v);
+    await syncWithGitHub(config);
+    const got = mem.notes.get('note-mmmmmm');
+    expect(got.projectId).toBe('proj-gh');
+    expect(got.title).toBe('[공부-GitHub] 옮길 메모');
+
+    // 이후 양쪽 모두 더 이상 경로를 바꾸는 커밋을 만들지 않음 (핑퐁 없음)
+    const before = repo.commitCount;
+    await syncWithGitHub(config);
+    expect(repo.commitCount).toBe(before);
+    expect(Array.from(headTree().keys()).filter((p) => p.endsWith('.md')).length).toBe(1);
+  });
+
+  it('예전 버전 때문에 이미 다른 폴더에 있는 메모도 원격 폴더로 맞춰 복구된다 (원격을 되돌리지 않음)', async () => {
+    const gh = { id: 'proj-gh2', name: 'GitHub', parentId: null, isLocalOnly: false, createdAt: '2026-01-01T00:00:00Z' };
+    mem.projects.set(gh.id, gh);
+    mem.notes.set('note-nnnnnn', { ...makeNote('note-nnnnnn', '내용'), projectId: 'proj-gh2', title: '[GitHub] 메모' });
+    await syncWithGitHub(config);
+    const remotePathBefore = Array.from(headTree().keys()).find((p) => p.endsWith('.md'))!;
+    expect(remotePathBefore.startsWith('notes/GitHub/')).toBe(true);
+
+    // 기기 B: 내용/SHA는 같지만 예전 폴더('업무')에 남아 있는 상태
+    const n = mem.notes.get('note-nnnnnn');
+    mem.notes.set('note-nnnnnn', { ...n, projectId: 'proj-1' });
+    const before = repo.commitCount;
+    await syncWithGitHub(config);
+
+    expect(mem.notes.get('note-nnnnnn').projectId).toBe('proj-gh2');
+    expect(repo.commitCount).toBe(before);
+    expect(headTree().has(remotePathBefore)).toBe(true);
+  });
+
+  it('이 기기에서 폴더 이름을 바꾸면 원격 파일도 새 경로로 옮겨진다', async () => {
+    mem.notes.set('note-oooooo', makeNote('note-oooooo', '내용'));
+    await syncWithGitHub(config);
+    const p = mem.projects.get('proj-1');
+    mem.projects.set('proj-1', { ...p, name: '업무2', updatedAt: new Date(Date.now() + 5000).toISOString() });
+    await syncWithGitHub(config);
+    const mds = Array.from(headTree().keys()).filter((x) => x.endsWith('.md'));
+    expect(mds.length).toBe(1);
+    expect(mds[0].startsWith('notes/업무2/')).toBe(true);
+    expect(mem.notes.get('note-oooooo').projectId).toBe('proj-1');
+  });
 });
