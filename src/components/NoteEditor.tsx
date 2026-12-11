@@ -36,6 +36,7 @@ import { invalidatePptxCache } from '../utils/pptxViewer';
 const HexEditorModal = React.lazy(() => import('./HexEditorModal').then((m) => ({ default: m.HexEditorModal })));
 import { SlashCommandMenu, getSlashCommands, type SlashCommandItem } from './SlashCommandMenu';
 import { TemplateModal } from './TemplateModal';
+import { ZoomableImage } from './ZoomableImage';
 import { getNoteTemplates, type NoteTemplate } from '../utils/templates';
 import type { AttachmentItem } from '../types';
 import { 
@@ -193,6 +194,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   const [isDragOverEditor, setIsDragOverEditor] = useState(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<{ attId: string; src: string; alt: string } | null>(null);
+  const lightboxDownOnBackdropRef = useRef(false);
   const [activePdfModal, setActivePdfModal] = useState<{
     data: string;
     title: string;
@@ -4166,7 +4168,11 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       {lightboxImage && (
         <div 
           className="fixed inset-0 z-50 flex flex-col items-center justify-center p-3 md:p-6 bg-black/85 backdrop-blur-md animate-in fade-in"
-          onClick={() => setLightboxImage(null)}
+          onMouseDown={(e) => { lightboxDownOnBackdropRef.current = e.target === e.currentTarget; }}
+          onClick={(e) => {
+            // 이미지를 끌다가 바깥에서 놓은 경우는 닫지 않는다
+            if (e.target === e.currentTarget && lightboxDownOnBackdropRef.current) setLightboxImage(null);
+          }}
         >
           {/* 상단 컨트롤 바 */}
           <div 
@@ -4181,7 +4187,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             {/* 크기 조절 원클릭 버튼 그룹 */}
             {lightboxImage.attId && (
               <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
-                <span className="text-[11px] text-slate-400 px-1 font-medium">크기:</span>
+                <span className="text-[11px] text-slate-400 px-1 font-medium" title="메모 본문에 보이는 크기입니다. 이 창에서 확대하려면 Ctrl+휠이나 아래 확대 버튼을 쓰세요.">본문 크기:</span>
                 {(['작게', '보통', '크게', '전체'] as const).map((size) => {
                   const isCurrent = lightboxImage.alt.includes(`|${size}`);
                   return (
@@ -4237,17 +4243,12 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
             </button>
           </div>
 
-          {/* 원본 이미지 뷰어 */}
-          <div 
-            className="relative max-w-full max-h-[75vh] flex items-center justify-center overflow-auto rounded-2xl shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <img
-              src={lightboxImage.src}
-              alt={lightboxImage.alt}
-              className="max-w-full max-h-[75vh] object-contain rounded-xl border border-slate-700/60"
-            />
-          </div>
+          {/* 원본 이미지 뷰어 (휠·버튼·두 번 클릭·핀치 확대, 끌어서 이동) */}
+          <ZoomableImage
+            src={lightboxImage.src}
+            alt={lightboxImage.alt}
+            onBackgroundClick={() => setLightboxImage(null)}
+          />
         </div>
       )}
 
