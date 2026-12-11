@@ -671,46 +671,15 @@ export function App() {
       return;
     }
 
-    // 2. 최대 depth(2단계 하위, 총 3단계 계층) 초과 방지 체크
-    const getDepth = (id: string, list: Project[]): number => {
-      let depth = 0;
-      let curr = list.find((p) => p.id === id);
-      while (curr && curr.parentId) {
-        depth++;
-        const nextId: string = curr.parentId;
-        curr = list.find((p) => p.id === nextId);
-      }
-      return depth;
-    };
-
-    const getSubtreeHeight = (rootId: string, list: Project[]): number => {
-      const children = list.filter((p) => p.parentId === rootId);
-      if (children.length === 0) return 0;
-      return 1 + Math.max(...children.map((c) => getSubtreeHeight(c.id, list)));
-    };
-
-    const draggedSubtreeHeight = getSubtreeHeight(draggedId, projects);
-
+    // 2. 새 상위 폴더 결정 (폴더 깊이 제한 없음)
     let newParentId: string | null = null;
     if (isTargetRoot) {
       newParentId = null;
     } else if (position === 'inside') {
       newParentId = targetId;
-      const targetDepth = getDepth(targetId, projects);
-      if (targetDepth + 1 + draggedSubtreeHeight > 2) {
-        setSyncToast('⚠️ 최대 2단계 하위 폴더까지만 지원됩니다.');
-        setTimeout(() => setSyncToast(null), 3000);
-        return;
-      }
     } else {
       // before 또는 after인 경우: target과 동일한 parentId
       newParentId = target?.parentId || null;
-      const parentDepth = newParentId ? getDepth(newParentId, projects) : -1;
-      if (parentDepth + 1 + draggedSubtreeHeight > 2) {
-        setSyncToast('⚠️ 최대 2단계 하위 폴더까지만 지원됩니다.');
-        setTimeout(() => setSyncToast(null), 3000);
-        return;
-      }
     }
 
     const isParentChanged = (dragged.parentId || null) !== (newParentId || null);

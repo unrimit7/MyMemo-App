@@ -234,7 +234,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const isExpanded = expandedFolders.has(project.id);
     const isSelected = activeProjectId === project.id;
     const count = noteCounts[project.id] || 0;
-    const canHaveSubfolder = depth < 2;
 
     const isCurrentDragged = draggedFolderId === project.id;
     const isDragTarget = dragOverInfo?.id === project.id;
@@ -281,16 +280,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           const relY = (e.clientY - rect.top) / rect.height;
 
           let position: 'before' | 'after' | 'inside';
-          if (canHaveSubfolder) {
-            if (relY < 0.25) {
-              position = 'before';
-            } else if (relY > 0.75) {
-              position = 'after';
-            } else {
-              position = 'inside';
-            }
+          if (relY < 0.25) {
+            position = 'before';
+          } else if (relY > 0.75) {
+            position = 'after';
           } else {
-            position = relY < 0.5 ? 'before' : 'after';
+            position = 'inside';
           }
 
           setDragOverInfo({ id: project.id, position });
@@ -339,7 +334,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 ? 'bg-slate-800 text-white font-medium shadow-sm'
                 : 'text-slate-300 hover:bg-slate-900/80 hover:text-slate-100'
           }`}
-          style={{ paddingLeft: `${depth * 14 + 4}px` }}
+          // 깊은 폴더가 사이드바 밖으로 밀리지 않도록 줄 안쪽 들여쓰기는 2단계까지만 늘린다
+          style={{ paddingLeft: `${Math.min(depth, 2) * 14 + 4}px` }}
         >
           {/* 드래그 그립 핸들 (호버 시 표시) */}
           <div 
@@ -388,21 +384,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
 
           {/* 상시 표시 액션: 하위 폴더 추가 & 이름 수정 & 삭제 */}
-          <div className="flex items-center opacity-70 group-hover:opacity-100 transition-opacity gap-1 shrink-0">
-            {canHaveSubfolder && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setAddingTarget({ parentId: project.id, isOpen: true });
-                  setNewIsLocalOnly(project.isLocalOnly);
-                }}
-                className="p-1.5 text-slate-400 hover:text-indigo-300 hover:bg-slate-700/60 rounded-md transition-colors"
-                title={`${project.name}의 하위 폴더 추가`}
-              >
-                <FolderPlus size={14} />
-              </button>
-            )}
+          {/* 3단계 이하 깊은 폴더는 마우스 환경에서 올렸을 때만 보여 폴더 이름 자리를 확보한다 (터치 기기는 항상 표시) */}
+          <div className={`flex items-center opacity-70 group-hover:opacity-100 transition-opacity gap-1 shrink-0 ${
+            depth >= 2 ? 'pointer-fine:hidden pointer-fine:group-hover:flex' : ''
+          }`}>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setAddingTarget({ parentId: project.id, isOpen: true });
+                setNewIsLocalOnly(project.isLocalOnly);
+              }}
+              className="p-1.5 text-slate-400 hover:text-indigo-300 hover:bg-slate-700/60 rounded-md transition-colors"
+              title={`${project.name}의 하위 폴더 추가`}
+            >
+              <FolderPlus size={14} />
+            </button>
 
             {/* 폴더 이름 수정 버튼 (기본 폴더 제외) */}
             {project.id !== 'proj-default' && (
@@ -444,7 +441,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {/* 하위 폴더 렌더링 (펼쳐졌을 때) */}
         {hasChildren && isExpanded && (
-          <div className="border-l border-slate-800/60 ml-4 space-y-0.5 my-0.5">
+          <div className={`border-l border-slate-800/60 ${depth >= 1 ? 'ml-2' : 'ml-4'} space-y-0.5 my-0.5`}>
             {children.map((child) => renderProjectNode(child, depth + 1))}
           </div>
         )}
@@ -661,7 +658,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {targetParent ? (
                 <span>
                   📁 <strong className="text-indigo-300">{targetParent.name}</strong> 의 하위 폴더 생성 (
-                  {targetParentDepth + 1 === 1 ? '1단계' : '2단계 - 메모 전용'})
+                  {targetParentDepth + 1}단계)
                 </span>
               ) : (
                 <span>📁 최상위 메인 폴더 생성</span>
