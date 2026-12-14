@@ -42,6 +42,12 @@ export const PopoutWindow: React.FC<PopoutWindowProps> = ({
       return;
     }
 
+    // 빈 창은 DOCTYPE이 없어 호환(quirks) 모드로 열리고, 그러면 표가 글자색·크기를 물려받지 못해 흰 종이 위 글자가 안 보인다.
+    // 표준 모드 문서로 바꾼다. document.open()이 창의 이벤트 리스너를 지우므로 가장 먼저 실행한다.
+    win.document.open();
+    win.document.write('<!DOCTYPE html><html><head></head><body></body></html>');
+    win.document.close();
+
     popoutWindowRef.current = win;
     win.document.title = title ? `${title} - MyMemo` : 'MyMemo';
 

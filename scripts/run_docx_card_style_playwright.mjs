@@ -45,11 +45,13 @@ async function compare(page, label) {
   await page.waitForSelector('.docx-render-wrapper section', { timeout: 30000 });
   await page.waitForTimeout(1000);
   const viewer = await page.evaluate(collectStyles, '.docx-render-wrapper');
+  await page.locator('.docx-render-wrapper table').first().scrollIntoViewIfNeeded().catch(() => {});
   await shot(page, `viewer_${label}`);
-  await page.keyboard.press('Escape');
+  await page.locator('button[title="닫기 (Esc)"]').last().click(); // 새 창에서는 Esc가 메인 창으로 가지 않아 버튼으로 닫는다
   const diff = card.map((c, i) => [c, viewer[i]]).filter(([a, b]) => a !== b);
   check(`[${label}] 카드 서식 = 크게 보기 서식`, card.length > 0 && card.length === viewer.length && diff.length === 0, `요소 ${card.length}/${viewer.length}, 다른 요소 ${diff.length}`);
   if (diff.length) console.log('   카드  ', diff[0][0], '\n   뷰어  ', diff[0][1]);
+  return viewer;
 }
 
 async function run() {
@@ -85,7 +87,7 @@ async function run() {
     }, { data, mime: MIME });
     await page.reload({ waitUntil: 'domcontentloaded' });
 
-    await compare(page, '어두운 테마');
+    const reference = await compare(page, '어두운 테마');
     await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'));
     await compare(page, '밝은 테마');
     await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
@@ -96,6 +98,11 @@ async function run() {
     await page.waitForTimeout(2000);
     const pop = ctx.pages().at(-1);
     await pop.waitForSelector('.docx-container:not(.hidden) section', { timeout: 5000 });
+    // 새 창의 카드와 크게 보기도 메인 창과 서식이 같아야 한다 (새 창이 호환 모드면 표가 글자색을 물려받지 못한다)
+    const popViewer = await compare(pop, '새 창');
+    const popDiff = popViewer.map((v, i) => [v, reference[i]]).filter(([x, y]) => x !== y);
+    check('[새 창] 크게 보기 서식 = 메인 창 크게 보기 서식', popViewer.length === reference.length && popDiff.length === 0, `요소 ${popViewer.length}/${reference.length}, 다른 요소 ${popDiff.length}`);
+    if (popDiff.length) console.log('   새 창  ', popDiff.find(([x]) => x.startsWith('TABLE'))?.[0], '\n   메인   ', popDiff.find(([x]) => x.startsWith('TABLE'))?.[1]);
     for (const [w, h] of [[1280, 800], [960, 760], [1600, 1000], [700, 500]]) {
       await pop.setViewportSize({ width: w, height: h });
       await pop.waitForTimeout(600);
@@ -108,6 +115,18 @@ async function run() {
       await shot(pop, `popout_${w}x${h}`);
       check(`[새 창 ${w}x${h}] 카드가 창 아래까지 채움`, m.gap >= 0 && m.gap <= 48 && m.outerScroll <= 1, JSON.stringify(m));
     }
+
+    // 창 복귀·닫기 동작
+    const popoutBtn = page.locator('button[title^="브라우저 밖 독립 새 창(OS 팝업)으로 분리"]').first();
+    await pop.locator('button[title^="브라우저 화면 안으로"]').click();
+    await page.waitForTimeout(800);
+    check('[새 창] 내부 창으로 복귀', pop.isClosed() && (await popoutBtn.count()) === 1);
+    await popoutBtn.click();
+    await page.waitForTimeout(1500);
+    const pop2 = ctx.pages().at(-1);
+    await pop2.evaluate(() => window.close());
+    await page.waitForTimeout(800);
+    check('[새 창] X로 닫으면 메인 창에서도 정리', pop2.isClosed() && (await popoutBtn.count()) === 0);
   } catch (e) {
     failed++;
     console.error('[오류]', e);

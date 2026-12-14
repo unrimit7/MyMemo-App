@@ -306,7 +306,7 @@ export function createAttachmentCardHtml(
       <span class="animate-spin inline-block w-4 h-4 border-2 border-blue-500 border-t-transparent rounded-full"></span>
       <span>워드(DOCX) 문서를 렌더링하는 중입니다...</span>
     </div>
-    <div id="docx-container-${att.id}" class="docx-container w-full max-w-[850px] cursor-zoom-in hidden" data-att-id="${att.id}" data-file-name="${displayName}" title="클릭하면 전면 뷰어로 크게 볼 수 있습니다."></div>
+    <div id="docx-container-${att.id}" class="docx-container w-full max-w-[850px] text-base cursor-zoom-in hidden" data-att-id="${att.id}" data-file-name="${displayName}" title="클릭하면 전면 뷰어로 크게 볼 수 있습니다."></div>
   </div>
 </div>
     `.trim();
