@@ -381,6 +381,42 @@ export const FloatingNoteWindow: React.FC<FloatingNoteWindowProps> = ({
     };
   }, [renderedHtml, viewMode, isPopout]);
 
+  // 독립 새 창: 워드 카드가 창의 남은 높이를 꽉 채우게 맞춘다 (창 크기를 바꾸면 다시 계산)
+  const fitDocxCardsToPopout = () => {
+    const preview = previewContainerRef.current;
+    if (!isPopout || !preview) return;
+    const previewTop = preview.getBoundingClientRect().top - preview.scrollTop;
+    preview.querySelectorAll<HTMLElement>('.docx-scroll-container').forEach((box) => {
+      const card = box.closest<HTMLElement>('.docx-inline-viewer');
+      if (!card || !card.offsetHeight) return; // 접힌 토글 안
+      const top = card.getBoundingClientRect().top - previewTop;
+      const cardHeader = box.getBoundingClientRect().top - card.getBoundingClientRect().top;
+      // 카드가 첫 화면 위쪽에 있으면 그 아래 남은 높이, 본문 뒤쪽에 있으면 창 높이 전체에 맞춘다
+      const above = top < preview.clientHeight / 2 ? top : 16;
+      box.style.maxHeight = 'none';
+      box.style.height = `${Math.max(240, preview.clientHeight - above - cardHeader - 40)}px`;
+    });
+  };
+
+  useEffect(() => {
+    if (!isPopout || viewMode === 'edit') return;
+    let observer: ResizeObserver | undefined;
+    // 새 창의 DOM은 창이 열린 뒤에 붙으므로 문서 렌더링과 같은 시점까지 기다린다
+    const timer = setTimeout(() => {
+      const preview = previewContainerRef.current;
+      const view = preview?.ownerDocument.defaultView;
+      if (!preview || !view) return;
+      // 메인 창이 가려져 있어도 동작하도록 새 창의 ResizeObserver를 쓴다
+      observer = new view.ResizeObserver(fitDocxCardsToPopout);
+      observer.observe(preview);
+      if (preview.firstElementChild) observer.observe(preview.firstElementChild);
+    }, 60);
+    return () => {
+      clearTimeout(timer);
+      observer?.disconnect();
+    };
+  }, [renderedHtml, viewMode, isPopout]);
+
   // 창 드래그 시작 (인페이지 플로팅 전용)
   const handleHeaderPointerDown = (e: React.PointerEvent) => {
     if (isMaximized || isPopout) return;
