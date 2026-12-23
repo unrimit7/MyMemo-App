@@ -739,6 +739,21 @@ async function syncWithGitHubOnce(config: GitHubConfig): Promise<SyncSummary> {
     }
   };
 
+  /**
+   * 동기화를 시작한 뒤 사용자가 이 메모를 또 고쳤는지(또는 지웠는지) 확인합니다.
+   * 고쳤다면 동기화 시작 때 읽어 둔 예전 내용으로 덮어쓰면 안 됩니다.
+   */
+  const changedDuringSync = async (snapshot: Note): Promise<boolean> => {
+    const fresh = await getNoteById(snapshot.id);
+    if (!fresh) return true;
+    return (
+      fresh.updatedAt !== snapshot.updatedAt ||
+      fresh.syncStatus !== snapshot.syncStatus ||
+      fresh.projectId !== snapshot.projectId ||
+      fresh.content !== snapshot.content
+    );
+  };
+
   /** 원격 메모 내용을 로컬 메모에 반영 (첨부는 해시 참조를 이 기기용으로 변환) */
   const applyRemoteToNote = async (
     target: Note,
@@ -747,10 +762,16 @@ async function syncWithGitHubOnce(config: GitHubConfig): Promise<SyncSummary> {
     path: string,
     withTitle: boolean = true
   ) => {
+    // 첨부 다운로드가 오래 걸릴 수 있으므로 먼저 받아 두고, 저장 직전에 사용자가 그 사이 고쳤는지 확인
+    const materialized = await materializeRemoteAttachments(config, parsed.attachments, target.attachments);
+    if (await changedDuringSync(target)) {
+      // 동기화 도중 이 기기에서 또 수정됨 → 덮어쓰지 않음 (수정본은 '대기' 상태라 다음 동기화에서 최신 쪽으로 처리)
+      return;
+    }
     if (withTitle) target.title = parsed.title || target.title;
     await applyRemoteFolder(target, parsed, path);
     target.content = parsed.content;
-    target.attachments = await materializeRemoteAttachments(config, parsed.attachments, target.attachments);
+    target.attachments = materialized;
     target.githubSha = sha;
     target.githubPath = path;
     target.githubFormat = parsed.format === '2' ? 2 : undefined;
@@ -841,6 +862,7 @@ async function syncWithGitHubOnce(config: GitHubConfig): Promise<SyncSummary> {
         const remoteFolderId = findExistingProjectIdForSegments(remoteSegs.filter(Boolean));
         const sameTitleFile = remoteFileName === expectedPath.split('/').pop();
         if (remoteFolderId && remoteFolderId !== note.projectId && sameTitleFile && !isChainLocalOnly(remoteFolderId)) {
+          if (await changedDuringSync(note)) continue;
           // D-1) 원격 폴더가 이 기기에도 그대로 있으면, 다른 기기에서 메모를 옮긴 것 → 이 기기도 원격 폴더로 맞춤
           //      (예전 버전에서 폴더 이동이 다른 기기에 반영되지 않아 기기마다 다른 폴더에 보이던 문제 복구)
           note.projectId = remoteFolderId;
@@ -869,10 +891,12 @@ async function syncWithGitHubOnce(config: GitHubConfig): Promise<SyncSummary> {
             await applyRemoteToNote(note, parsed, remoteFile.sha, remotePath);
           }
         }
-      } else {
-        note.syncStatus = 'synced';
-        note.githubPath = remotePath;
-        await saveNote(note);
+      } else if (note.syncStatus !== 'synced' || note.githubPath !== remotePath) {
+        if (!(await changedDuringSync(note))) {
+          note.syncStatus = 'synced';
+          note.githubPath = remotePath;
+          await saveNote(note);
+        }
       }
     } else {
       // [경우 E] 원격에 해당 파일이 없는 경우
@@ -882,8 +906,10 @@ async function syncWithGitHubOnce(config: GitHubConfig): Promise<SyncSummary> {
         // 새로 작성되었거나 최근 5분 내 수정된 로컬 메모는 원격에 생성
         await queueNoteUpload(note, folderPath, expectedPath);
       } else {
-        // 다른 기기에서 삭제되어 원격에서 사라진 경우 로컬에서도 삭제 반영
-        await deleteNote(note.id);
+        // 다른 기기에서 삭제되어 원격에서 사라진 경우 로컬에서도 삭제 반영 (동기화 도중 고친 메모는 지우지 않음)
+        if (!(await changedDuringSync(note))) {
+          await deleteNote(note.id);
+        }
       }
     }
   }

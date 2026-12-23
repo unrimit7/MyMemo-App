@@ -510,4 +510,79 @@ describe('GitHub 동기화 v2: 첨부 분리 + 커밋 1개', () => {
     expect(mds[0].startsWith('notes/업무2/')).toBe(true);
     expect(mem.notes.get('note-oooooo').projectId).toBe('proj-1');
   });
+
+  it('사진을 올리는 도중 두 번째 사진을 넣으면, 첫 동기화 후에도 대기 상태로 남고 다음 동기화에서 올라간다', async () => {
+    const img1 = bigPdfDataUrl(30_000, 3).replace('application/pdf', 'image/jpeg');
+    const img2 = bigPdfDataUrl(30_000, 5).replace('application/pdf', 'image/jpeg');
+    mem.notes.set('note-pppppp', makeNote('note-pppppp', '![a](attachment:a1)', {
+      a1: { id: 'a1', name: 'a.jpg', type: 'image/jpeg', data: img1, size: 30_000 },
+    }));
+    await syncWithGitHub(config); // 빈 저장소 초기화 포함
+
+    const n0 = mem.notes.get('note-pppppp');
+    mem.notes.set('note-pppppp', { ...n0, content: n0.content + ' ', syncStatus: 'pending', updatedAt: new Date(Date.now() + 1000).toISOString() });
+
+    const realFetch = fakeFetch;
+    let injected = false;
+    vi.stubGlobal('fetch', vi.fn(async (input: any, init?: any) => {
+      if (!injected && (init?.method || 'GET').toUpperCase() === 'POST' && String(input).endsWith('/git/blobs')) {
+        injected = true;
+        const cur = mem.notes.get('note-pppppp');
+        mem.notes.set('note-pppppp', {
+          ...cur,
+          content: cur.content + '\n![b](attachment:b1)',
+          attachments: { ...cur.attachments, b1: { id: 'b1', name: 'b.jpg', type: 'image/jpeg', data: img2, size: 30_000 } },
+          syncStatus: 'pending',
+          updatedAt: new Date(Date.now() + 2000).toISOString(),
+        });
+      }
+      return realFetch(input, init);
+    }));
+
+    await syncWithGitHub(config);
+    expect(injected).toBe(true);
+    expect(mem.notes.get('note-pppppp').syncStatus).toBe('pending');
+    expect(mem.notes.get('note-pppppp').attachments.b1).toBeDefined();
+
+    await syncWithGitHub(config);
+    const md = fileText(Array.from(headTree().keys()).find((p) => p.endsWith('.md'))!);
+    expect(md).toContain('attachment:b1');
+    expect(Array.from(headTree().keys()).filter((p) => p.startsWith('attachments/')).length).toBe(2);
+    expect(mem.notes.get('note-pppppp').syncStatus).toBe('synced');
+
+    // 다른 기기에서 두 장 모두 받음
+    resetLocal();
+    await syncWithGitHub(config);
+    const got = mem.notes.get('note-pppppp');
+    expect(Object.keys(got.attachments).sort()).toEqual(['a1', 'b1']);
+    expect(got.attachments.b1.data).toBe(img2);
+  });
+
+  it('원격 변경을 받는 도중 이 기기에서 고친 내용은 덮어쓰지 않는다', async () => {
+    mem.notes.set('note-qqqqqq', makeNote('note-qqqqqq', '처음'));
+    await syncWithGitHub(config);
+    const deviceB = structuredClone(mem.notes.get('note-qqqqqq'));
+
+    // 다른 기기(A)에서 수정해 올림
+    const a = mem.notes.get('note-qqqqqq');
+    mem.notes.set('note-qqqqqq', { ...a, content: 'A 수정', syncStatus: 'pending', updatedAt: new Date(Date.now() + 1000).toISOString() });
+    await syncWithGitHub(config);
+
+    // 기기 B: 받는 도중 사용자가 수정
+    mem.notes.set('note-qqqqqq', deviceB);
+    const realFetch = fakeFetch;
+    let injected = false;
+    vi.stubGlobal('fetch', vi.fn(async (input: any, init?: any) => {
+      if (!injected && String(input).includes('/git/blobs/')) {
+        injected = true;
+        const cur = mem.notes.get('note-qqqqqq');
+        mem.notes.set('note-qqqqqq', { ...cur, content: 'B에서 새로 쓴 내용', syncStatus: 'pending', updatedAt: new Date(Date.now() + 5000).toISOString() });
+      }
+      return realFetch(input, init);
+    }));
+    await syncWithGitHub(config);
+    expect(injected).toBe(true);
+    expect(mem.notes.get('note-qqqqqq').content).toBe('B에서 새로 쓴 내용');
+    expect(mem.notes.get('note-qqqqqq').syncStatus).toBe('pending');
+  });
 });

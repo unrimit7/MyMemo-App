@@ -266,6 +266,8 @@ export function App() {
 
   const autoSyncTimerRef = useRef<any>(null);
   const attachmentEditPendingRef = useRef(false);
+  const syncRerunRequestedRef = useRef(false);
+  const runSyncRef = useRef<((silent?: boolean) => Promise<void>) | null>(null);
   const isSyncingRef = useRef(false);
 
   useEffect(() => {
@@ -289,6 +291,12 @@ export function App() {
   // GitHub 동기화 공통 실행 로직
   const runSync = useCallback(async (silent: boolean = false, customConfig?: GitHubConfig) => {
     const targetConfig = customConfig || gitHubConfig;
+    if (targetConfig?.isConnected && isSyncingRef.current) {
+      // 동기화 중에 또 수정되어 요청이 오면 버리지 않고, 지금 동기화가 끝난 뒤 한 번 더 실행
+      // (예: 휴대폰에서 사진 1장을 올리는 동안 2장째를 넣으면 2장째가 올라가지 않던 문제)
+      syncRerunRequestedRef.current = true;
+      return;
+    }
     if (!targetConfig || !targetConfig.isConnected || isSyncingRef.current) {
       if (!silent && (!targetConfig || !targetConfig.isConnected)) {
         setIsSettingsOpen(true);
@@ -349,8 +357,15 @@ export function App() {
       isSyncingRef.current = false;
       setIsSyncing(false);
       setTimeout(() => setSyncToast(null), 5000);
+      if (syncRerunRequestedRef.current) {
+        syncRerunRequestedRef.current = false;
+        setTimeout(() => runSyncRef.current?.(true), 500);
+      }
     }
   }, [gitHubConfig]);
+  useEffect(() => {
+    runSyncRef.current = runSync;
+  }, [runSync]);
 
   // 1. 초기 데이터 로딩 및 앱 켤 때 자동 동기화 1회 실행
   useEffect(() => {
