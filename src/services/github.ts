@@ -342,6 +342,12 @@ export async function deleteFileFromGitHub(
   }
 }
 
+// 첨부 원본 파일 경로 형식: attachments/<2자리>/<sha256>[.확장자]
+const ATTACHMENT_FILE_RE = /^attachments\/[0-9a-f]{2}\/[0-9a-f]{64}(\.[a-z0-9]{1,8})?$/;
+// 어떤 메모도 쓰지 않게 된 첨부의 '정리 대기' 목록 (7일 뒤 삭제)
+const ORPHAN_LIST_PATH = `${ATTACHMENTS_DIR}/.orphans.json`;
+const ORPHAN_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
+
 // 3. GitHub 전체 동기화 실행 (v2: 첨부 분리 + 동기화 1회 = 커밋 1개)
 export async function syncWithGitHub(config: GitHubConfig): Promise<SyncSummary> {
   try {
@@ -445,9 +451,11 @@ async function syncWithGitHubOnce(config: GitHubConfig): Promise<SyncSummary> {
     (item) => item.path.startsWith(notesDir) && item.path.endsWith('.md')
   );
   const remoteFileMap = new Map(remoteFiles.map((f) => [f.path, f]));
+  // 첨부 원본 파일만 (정리 대기 목록 같은 관리용 파일은 제외)
   const remoteAttachmentPaths = new Set(
-    allBlobs.filter((item) => item.path.startsWith(`${ATTACHMENTS_DIR}/`)).map((item) => item.path)
+    allBlobs.filter((item) => ATTACHMENT_FILE_RE.test(item.path)).map((item) => item.path)
   );
+  const orphanListFile = allBlobs.find((item) => item.path === ORPHAN_LIST_PATH);
 
   const batch = new GitBatch(config, head, allBlobs.map((b) => b.path));
   let queuedAttachmentCount = 0;
@@ -1034,10 +1042,40 @@ async function syncWithGitHubOnce(config: GitHubConfig): Promise<SyncSummary> {
         }
       }
     }
+    // 바로 지우지 않고 '정리 대기' 목록에 올려 두었다가 7일이 지나면 지움.
+    // 아직 동기화하지 않은 다른 기기가 예전 버전 메모를 열 때 파일이 없어(404) 못 여는 일을 막기 위함.
+    let prevOrphans: Record<string, string> = {};
+    if (orphanListFile) {
+      try {
+        const res = await fetch(orphanListFile.url, { headers: getHeaders(config.token) });
+        if (res.ok) {
+          const parsedList = JSON.parse(base64ToUtf8((await res.json()).content));
+          if (parsedList && typeof parsedList === 'object' && parsedList.orphans) prevOrphans = parsedList.orphans;
+        }
+      } catch (e) {
+        console.warn('첨부 정리 대기 목록 로드 실패:', e);
+      }
+    }
+    const nowMs = Date.now();
+    const nextOrphans: Record<string, string> = {};
     for (const p of remoteAttachmentPaths) {
-      if (!referencedAttachmentPaths.has(p) && !batch.hasPut(p)) {
+      if (referencedAttachmentPaths.has(p) || batch.hasPut(p)) continue;
+      const since = prevOrphans[p];
+      const sinceMs = since ? new Date(since).getTime() : NaN;
+      if (!isNaN(sinceMs) && nowMs - sinceMs >= ORPHAN_GRACE_MS) {
         batch.delete(p);
         removedAttachmentCount++;
+      } else {
+        nextOrphans[p] = since && !isNaN(sinceMs) ? since : new Date(nowMs).toISOString();
+      }
+    }
+    const prevKeys = Object.keys(prevOrphans).sort().join('\n');
+    const nextKeys = Object.keys(nextOrphans).sort().join('\n');
+    if (prevKeys !== nextKeys) {
+      if (Object.keys(nextOrphans).length > 0) {
+        batch.putText(ORPHAN_LIST_PATH, JSON.stringify({ version: 1, orphans: nextOrphans }, null, 2));
+      } else if (orphanListFile) {
+        batch.delete(ORPHAN_LIST_PATH);
       }
     }
   }

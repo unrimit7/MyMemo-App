@@ -95,6 +95,9 @@ export async function getAttachmentBlobOrFetch(key: string, mimeType?: string): 
     try {
       blob = await fetchRemoteAttachmentBlob(config, parsed.path, mimeType);
     } catch (err: any) {
+      if (String(err?.message || '').includes('(404)')) {
+        throw new Error('이 첨부파일은 다른 기기에서 새 버전으로 바뀌었습니다. [동기화]를 누른 뒤 다시 열어 주세요.');
+      }
       throw new Error(`아직 이 기기로 받지 않은 첨부파일입니다. 인터넷 연결을 확인한 뒤 다시 열어 주세요. (${err?.message || err})`);
     }
     await saveAttachmentBlob(key, blob, { type: blob.type });

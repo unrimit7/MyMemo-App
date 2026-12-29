@@ -306,9 +306,56 @@ describe('GitHub 동기화 v2: 첨부 분리 + 커밋 1개', () => {
     mem.notes.set('note-eeeeee', { ...n, syncStatus: 'pending', updatedAt: new Date(Date.now() + 5000).toISOString() });
     await syncWithGitHub(config);
 
-    const attFiles = Array.from(headTree().keys()).filter((p) => p.startsWith('attachments/'));
-    expect(attFiles.length).toBe(1);
-    expect(attFiles[0]).not.toBe(oldAtt);
+    // 예전 파일은 바로 지우지 않고 7일 정리 대기 (아직 동기화 안 한 기기가 예전 버전을 열 수 있게)
+    const attFiles = () => Array.from(headTree().keys()).filter((p) => /^attachments\/[0-9a-f]{2}\//.test(p));
+    expect(attFiles().length).toBe(2);
+    expect(attFiles()).toContain(oldAtt);
+    expect(fileText('attachments/.orphans.json')).toContain(oldAtt);
+
+    // 다음 동기화(6일 뒤)에도 유지
+    const realNow = Date.now;
+    const spy = vi.spyOn(Date, 'now');
+    spy.mockReturnValue(realNow() + 6 * 24 * 3600 * 1000);
+    await syncWithGitHub(config);
+    expect(attFiles()).toContain(oldAtt);
+
+    // 8일 뒤 동기화에서 정리
+    spy.mockReturnValue(realNow() + 8 * 24 * 3600 * 1000);
+    await syncWithGitHub(config);
+    spy.mockRestore();
+    expect(attFiles().length).toBe(1);
+    expect(attFiles()[0]).not.toBe(oldAtt);
+    expect(headTree().has('attachments/.orphans.json')).toBe(false);
+  });
+
+  it('다른 기기가 아직 예전 버전 메모를 가지고 있어도, 첨부를 열 때 404가 나지 않는다', async () => {
+    mem.notes.set('note-rrrrrr', makeNote('note-rrrrrr', 'x', {
+      'att-1': { id: 'att-1', name: 'big.xlsx', type: 'application/octet-stream', data: bigPdfDataUrl(11 * 1024 * 1024, 3), size: 11 * 1024 * 1024 },
+    }));
+    await syncWithGitHub(config);
+    // 기기 B가 받음 (큰 파일이라 열 때 받기 상태)
+    const deviceA = new Map(Array.from(mem.notes.entries()).map(([k, v]) => [k, structuredClone(v)]));
+    resetLocal();
+    await syncWithGitHub(config);
+    const deviceB = structuredClone(mem.notes.get('note-rrrrrr'));
+    expect(deviceB.attachments['att-1'].data).toMatch(/^idb-blob:sha256:/);
+
+    // 기기 A가 첨부를 고쳐 올리고, 한 번 더 동기화(정리 단계 실행)
+    mem.notes.clear();
+    mem.blobs.clear();
+    for (const [k, v] of deviceA) mem.notes.set(k, v);
+    const n = mem.notes.get('note-rrrrrr');
+    n.attachments['att-1'] = { ...n.attachments['att-1'], data: bigPdfDataUrl(11 * 1024 * 1024, 5) };
+    mem.notes.set('note-rrrrrr', { ...n, syncStatus: 'pending', updatedAt: new Date(Date.now() + 5000).toISOString() });
+    await syncWithGitHub(config);
+    await syncWithGitHub(config);
+
+    // 기기 B: 동기화 전에 예전 버전 첨부를 열어도 받아짐
+    mem.notes.clear();
+    mem.blobs.clear();
+    mem.notes.set('note-rrrrrr', deviceB);
+    const bytes = await resolveBytesFromDataOrUrl(deviceB.attachments['att-1'].data);
+    expect(bytes.length).toBe(11 * 1024 * 1024);
   });
 
   it('다른 기기: 작은 첨부는 바로 받고, 큰 첨부는 열 때 받는다', async () => {
