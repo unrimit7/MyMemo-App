@@ -5,6 +5,7 @@ import { PptxViewerModal } from './components/PptxViewerModal';
 import { PptxEditorModal } from './components/PptxEditorModal';
 import { ExcelEditorModal } from './components/ExcelEditorModal';
 import { ExcelViewerModal } from './components/ExcelViewerModal';
+import { DocxViewerModal } from './components/DocxViewerModal';
 import { DocxEditorModal } from './components/DocxEditorModal';
 import { HwpEditorModal } from './components/HwpEditorModal';
 import { PdfViewerModal } from './components/PdfViewerModal';
@@ -40,7 +41,7 @@ export function TestApp() {
   const [title, setTitle] = useState<string>('Test Presentation');
   const [attId, setAttId] = useState<string>('test_att_1');
   const [mode, setMode] = useState<
-    'viewer' | 'editor' | 'excel' | 'excel-viewer' | 'inline-card' | 'popout' | 'docx' | 'hwp-viewer' | 'hwp-editor' | 'pdf-viewer' | 'pdf-editor'
+    'viewer' | 'editor' | 'excel' | 'excel-viewer' | 'inline-card' | 'popout' | 'docx' | 'docx-viewer' | 'hwp-viewer' | 'hwp-editor' | 'pdf-viewer' | 'pdf-editor'
   >('viewer');
   const [isOpen, setIsOpen] = useState<boolean>(false);
   const [renderKey, setRenderKey] = useState<number>(0);
@@ -142,13 +143,13 @@ export function TestApp() {
       setIsOpen(true);
     };
 
-    window.__loadDocx = async (dataUrl: string, docxTitle: string, newAttId?: string) => {
+    window.__loadDocx = async (dataUrl: string, docxTitle: string, newAttId?: string, docxMode: 'viewer' | 'editor' = 'editor') => {
       setIsOpen(false);
       await new Promise(r => setTimeout(r, 30));
       setData(dataUrl);
       setTitle(docxTitle);
       if (newAttId) setAttId(newAttId);
-      setMode('docx');
+      setMode(docxMode === 'viewer' ? 'docx-viewer' : 'docx');
       setRenderKey(k => k + 1);
       setIsOpen(true);
     };
@@ -207,6 +208,8 @@ export function TestApp() {
             window.__SAVED_PPTX__ = updated;
           }}
         />
+      ) : mode === 'docx-viewer' ? (
+        <DocxViewerModal key={renderKey} isOpen={isOpen} onClose={() => setIsOpen(false)} data={data} title={title} />
       ) : mode === 'docx' ? (
         <DocxEditorModal
           key={renderKey}

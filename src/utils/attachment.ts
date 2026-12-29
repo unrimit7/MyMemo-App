@@ -284,6 +284,11 @@ export function createAttachmentCardHtml(
         <span>✏️ 직접 편집</span>
       </button>
 
+      <!-- 이 파일만 인쇄 버튼 -->
+      <button type="button" class="docx-btn-print px-2.5 py-1 bg-slate-800 hover:bg-slate-750 text-slate-200 rounded-lg text-xs font-semibold border border-slate-700 flex items-center gap-1 active:scale-95 transition-all cursor-pointer" data-att-id="${att.id}" data-file-name="${displayName}" title="메모는 빼고 이 워드 문서만 인쇄">
+        <span>🖨️ 인쇄</span>
+      </button>
+
       <!-- 본문 메모로 가져오기 버튼 -->
       <button type="button" class="docx-btn-import px-2.5 py-1 bg-indigo-600/30 hover:bg-indigo-600 text-indigo-200 hover:text-white rounded-lg text-xs font-semibold border border-indigo-500/40 flex items-center gap-1 active:scale-95 transition-all cursor-pointer" data-att-id="${att.id}" data-file-name="${displayName}" title="워드 문서 내용을 마크다운으로 메모 본문에 가져오기">
         <span>📝 메모로 가져오기</span>

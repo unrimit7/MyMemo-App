@@ -47,6 +47,7 @@ try {
         title: document.title,
         text: document.body.textContent,
         pages: pages.length,
+        photos: [...document.images].map((i) => i.naturalWidth),
         // PDF 쪽 그림: 빨간 점(시험용 주석)과 글자(검은 점)가 실제로 그려졌는지 센다
         inks: [...document.images].filter((i) => i.src.startsWith('blob:')).map((i) => {
           const c = document.createElement('canvas');
@@ -226,6 +227,42 @@ try {
     div.innerHTML = window.__renderAttachmentsInHtml('<a href="attachment:att-z1">문서.pdf</a>', { 'att-z1': { id: 'att-z1', name: '문서.pdf', type: 'application/pdf', data: u } });
     return !!div.querySelector('.pdf-btn-print[data-att-id="att-z1"]');
   }, pdf), 'PDF 카드에 인쇄 버튼이 있음');
+
+  console.log('워드');
+  const readyPrint = () => page.locator('button', { hasText: /^인쇄$/ }).and(page.locator(':enabled')).waitFor({ timeout: 30000 });
+  for (const [name, count] of [['워드A_사업보고서_원본', 3], ['워드B_신청서양식_한글', 2]]) {
+    const url = `data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${fs.readFileSync(`docs/office-upgrade/samples/real/${name}.docx`).toString('base64')}`;
+    await page.evaluate(([u, n]) => window.__loadDocx(u, `${n}.docx`, n, 'viewer'), [url, name]);
+    await readyPrint();
+    job = await printed(name, clickPrint);
+    assert(job.pages === count && job.title === name, `${name}: ${job.pages}쪽으로 인쇄 (${JSON.stringify(job.sizes)})`);
+    assert(!(await page.locator('.superdoc-page').count()), '인쇄용으로 만든 화면을 치움');
+    assert(!job.text.includes('(https') && job.fonts.some((f) => /Carlito|Liberation/.test(f)), `대체 글꼴도 인쇄 문서에 들어감 (${job.fonts.length}개)`);
+    if (count === 3) {
+      assert(job.photos.length > 0 && job.photos.every((w) => w > 0), `워드 속 그림이 인쇄됨 (${job.photos})`);
+      continue;
+    }
+    await page.evaluate(([u, n]) => { window.__SAVED_DOCX__ = undefined; return window.__loadDocx(u, `${n}.docx`, `${n}2`); }, [url, name]);
+    await readyPrint();
+    const line = page.locator('.superdoc-page .superdoc-line').filter({ hasText: '신청서' }).first();
+    await line.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type('EDIT777');
+    await page.waitForTimeout(500);
+    job = await printed(`${name}_편집기`, () => page.keyboard.press('Control+p'));
+    assert(job.text.includes('EDIT777') && job.pages === count, '저장하지 않은 워드 수정 내용이 Ctrl+P로 인쇄됨');
+    assert(!(await page.evaluate(() => window.__SAVED_DOCX__)), '워드도 인쇄만으로 저장되지는 않음');
+    for (const width of [390, 800, 1000, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.waitForTimeout(300);
+      const seen = await page.evaluate(() => ['.lucide-printer', '.lucide-x'].every((s) => [...document.querySelectorAll(`button ${s}`)].some((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.left >= 0 && r.right <= innerWidth && el.closest('button').contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      })));
+      assert(seen, `워드 편집기 ${width}px에서 인쇄와 닫기 버튼이 보임`);
+      if (outDir) await page.screenshot({ path: path.join(outDir, `워드편집_${width}.png`) });
+    }
+  }
 
   for (const width of [800, 1000, 1280]) {
     await page.setViewportSize({ width, height: 900 });

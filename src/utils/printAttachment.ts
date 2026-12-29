@@ -1,6 +1,7 @@
-// 메모 전체가 아니라 첨부된 엑셀·한글·PDF 파일 하나만 인쇄한다. 엑셀·한셀·한글이 없는 PC에서도 브라우저만으로 끝나게 한다.
+// 메모 전체가 아니라 첨부된 엑셀·한글·PDF·워드 파일 하나만 인쇄한다. 엑셀·한셀·한글이 없는 PC에서도 브라우저만으로 끝나게 한다.
 import { buildSheetPrintPages, evenSideMargins, hasUnevenSideMargins, type PrintPage } from './excelPrint';
 import { parseExcelWorkbookWithStyles, type SheetPrintSetup } from './excelViewer';
+import type { DocxPrintLayout } from './docxPrint';
 import { detectExcelUnsupportedFeatures } from './excelLossDetector';
 import { getSvgViewBoxSize, loadHwpDocument, scopeSvgIds } from './hwpViewer';
 import { invalidatePdfCache, loadPdfDocument } from './pdfViewer';
@@ -84,9 +85,9 @@ function fitText(doc: Document) {
 }
 
 /** 쪽들을 숨긴 프레임에 넣고 브라우저 인쇄 창을 연다. host는 버튼을 누른 창의 문서 (독립 새 창이면 그 창에서 인쇄 창이 뜬다) */
-async function printPages(pages: PrintPage[], title: string, host: Document, onDone?: () => void, confirmed = false): Promise<void> {
+async function printPages(pages: PrintPage[], title: string, host: Document, extra: { onDone?: () => void; confirmed?: boolean; css?: string; fonts?: FontFace[] } = {}): Promise<void> {
   if (pages.length === 0) throw new Error('인쇄할 내용이 없습니다.');
-  if (!confirmed && pages.length > MANY_PAGES && !(host.defaultView || window).confirm(`모두 ${pages.length}쪽입니다. 인쇄할까요?`)) return;
+  if (!extra.confirmed && pages.length > MANY_PAGES && !(host.defaultView || window).confirm(`모두 ${pages.length}쪽입니다. 인쇄할까요?`)) return;
   host.getElementById('mymemo-print-frame')?.remove();
   const frame = host.createElement('iframe');
   frame.id = 'mymemo-print-frame';
@@ -98,6 +99,13 @@ async function printPages(pages: PrintPage[], title: string, host: Document, onD
   doc.open();
   doc.write(printDocumentHtml(pages, title));
   doc.close();
+  if (extra.css) {
+    // 앱의 기본 스타일보다 뒤, 쪽 크기 규칙보다 앞에 둔다
+    const style = doc.createElement('style');
+    style.textContent = extra.css;
+    doc.head.prepend(style);
+  }
+  extra.fonts?.forEach((face) => { try { doc.fonts.add(face); } catch { /* 스타일로 올린 글꼴은 옮길 수 없다 */ } });
   doc.querySelectorAll('[font-family]').forEach((el) => el.setAttribute('font-family', withBundledFont(unescapeAttr(el.getAttribute('font-family') || ''))));
   doc.querySelectorAll<HTMLElement>('.t>span').forEach((el) => {
     if (el.style.fontFamily) el.style.fontFamily = withBundledFont(el.style.fontFamily);
@@ -111,7 +119,7 @@ async function printPages(pages: PrintPage[], title: string, host: Document, onD
   fitText(doc);
   win.addEventListener('afterprint', () => setTimeout(() => {
     frame.remove();
-    onDone?.();
+    extra.onDone?.();
   }, 1000));
   win.focus();
   win.print();
@@ -226,13 +234,29 @@ export async function printPdfAttachment(source: string | Uint8Array, title: str
       });
     }
     canvas.width = canvas.height = 0;
-    await printPages(pages, title.replace(/\.[^.]+$/, ''), host, release, true);
+    await printPages(pages, title.replace(/\.[^.]+$/, ''), host, { onDone: release, confirmed: true });
   } catch (err) {
     release();
     throw err;
   } finally {
     invalidatePdfCache(key);
   }
+}
+
+/** 워드 문서의 모든 쪽을 인쇄한다. source는 첨부 데이터 주소 또는 편집기가 내보낸 파일 */
+export async function printDocxAttachment(source: string | Blob, title: string, host: Document = document): Promise<void> {
+  const { layoutDocxForPrint } = await import('./docxPrint');
+  const layout: DocxPrintLayout = await layoutDocxForPrint(source);
+  const pages = layout.pages.map(({ widthPx, heightPx, html }): PrintPage => {
+    const [w, h] = [(widthPx * 25.4) / 96, (heightPx * 25.4) / 96];
+    const [widthMm, heightMm] = standardPaper(w, h) || [w, h];
+    return { widthMm, heightMm, html: `<div class="word">${html}</div>` };
+  });
+  const css = `*,*::before,*::after{box-sizing:border-box}
+${layout.css}
+.word,.word .superdoc-layout{position:absolute;inset:0;margin:0;padding:0;background:none}
+.word .superdoc-page{position:absolute!important;left:0!important;top:0!important;margin:0!important;border:0!important;box-shadow:none!important;content-visibility:visible!important}`;
+  await printPages(pages, title.replace(/\.[^.]+$/, ''), host, { css, fonts: layout.fonts });
 }
 
 function svgPage(svg: string): PrintPage {
@@ -258,6 +282,7 @@ export async function printHwpAttachment(data: string, title: string, attId?: st
 /** 메모 카드의 [인쇄] 버튼. 엑셀은 카드에서 보고 있는 시트를 인쇄한다 */
 export async function printFromCard(kind: string, data: string, title: string, attId: string, button: HTMLElement): Promise<void> {
   const host = button.ownerDocument;
+  if (kind === 'docx') return printDocxAttachment(data, title, host);
   if (kind === 'pdf') return printPdfAttachment(data, title, host);
   if (kind === 'hwp') return printHwpAttachment(data, title, attId, host);
   const pill = button.closest('.excel-inline-viewer')?.querySelector('.excel-sheet-pill[data-active="true"]');

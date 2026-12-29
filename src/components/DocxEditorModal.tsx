@@ -3,6 +3,7 @@ import {
   X,
   Save,
   Download,
+  Printer,
   Bold,
   Italic,
   Heading1,
@@ -28,6 +29,7 @@ import 'superdoc/style.css';
 import { extractDocxTextAndHtml, generateDocxDataUrl } from '../utils/docxViewer';
 import { detectDocxUnsupportedFeatures, type DocxUnsupportedFeatureReport } from '../utils/docxLossDetector';
 import { marked } from 'marked';
+import { printDocxAttachment, printErrorMessage } from '../utils/printAttachment';
 import { useFloatingWindow } from './useFloatingWindow';
 import { PageThumbnailSidebar, DomCloneThumb, findScrollParent, scrollElementIntoScroller } from './PageThumbnailSidebar';
 import {
@@ -90,6 +92,7 @@ export const DocxEditorModal: React.FC<DocxEditorModalProps> = ({
   const [content, setContent] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [isPrinting, setIsPrinting] = useState<boolean>(false);
   const [hasChanges, setHasChanges] = useState<boolean>(false);
   const [saveToast, setSaveToast] = useState<string | null>(null);
   const [errorToast, setErrorToast] = useState<string | null>(null);
@@ -674,6 +677,25 @@ export const DocxEditorModal: React.FC<DocxEditorModalProps> = ({
     await deleteOfficeDraft(draftKey);
   };
 
+  // 메모는 빼고 이 문서만 인쇄 (저장하지 않은 내용 포함, 저장은 하지 않음)
+  const handlePrint = async (host?: Document) => {
+    if (isPrinting || isLoading) return;
+    setIsPrinting(true);
+    try {
+      const source = engine !== 'superdoc'
+        ? await generateDocxDataUrl(docTitle, content)
+        : hasChanges && superdocRef.current
+          ? await superdocRef.current.export({ exportType: ['docx'], triggerDownload: false }) as Blob
+          : data;
+      await printDocxAttachment(source, title, host);
+    } catch (err) {
+      console.error('워드 인쇄 실패:', err);
+      alert(printErrorMessage(err));
+    } finally {
+      setIsPrinting(false);
+    }
+  };
+
   // 닫기 요청 핸들러
   const handleRequestClose = () => {
     if (hasChanges) {
@@ -687,6 +709,7 @@ export const DocxEditorModal: React.FC<DocxEditorModalProps> = ({
   useOfficeShortcuts({
     enabled: isOpen,
     onSave: triggerSave,
+    onPrint: () => handlePrint(),
     onClose: handleRequestClose,
     hasChanges,
     onConfirmCloseNeeded: () => setShowExitConfirm(true),
@@ -792,7 +815,7 @@ export const DocxEditorModal: React.FC<DocxEditorModalProps> = ({
           </div>
 
           {/* 우측 도구: 엔진 선택, 저장, 다운로드, 원본 되돌리기, 닫기 */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
             {saveToast && (
               <div className="hidden sm:flex items-center gap-1.5 text-xs text-emerald-300 bg-emerald-950/40 border border-emerald-500/30 px-2.5 py-1 rounded-lg">
                 <CheckCircle size={13} />
@@ -872,6 +895,18 @@ export const DocxEditorModal: React.FC<DocxEditorModalProps> = ({
                 </button>
               </div>
             )}
+
+            {/* 인쇄 버튼 */}
+            <button
+              type="button"
+              onClick={(e) => handlePrint(e.currentTarget.ownerDocument)}
+              disabled={isPrinting || isLoading}
+              className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs font-medium flex items-center gap-1 transition-colors disabled:opacity-50"
+              title="지금 편집 중인 문서만 인쇄합니다. 저장하지 않은 내용도 나옵니다 (단축키: Ctrl+P)"
+            >
+              {isPrinting ? <Loader2 size={14} className="animate-spin" /> : <Printer size={14} />}
+              <span className="hidden sm:inline">인쇄</span>
+            </button>
 
             {/* 다운로드 버튼 */}
             <button

@@ -27,6 +27,7 @@ const CARD_SELECTORS: { sel: string; kind: CardKind; action: CardActionType }[] 
   { sel: '.excel-btn-import', kind: 'excel', action: 'import' },
   { sel: '.excel-btn-fullscreen', kind: 'excel', action: 'fullscreen' },
   { sel: '.docx-btn-edit', kind: 'docx', action: 'edit' },
+  { sel: '.docx-btn-print', kind: 'docx', action: 'print' },
   { sel: '.docx-btn-import', kind: 'docx', action: 'import' },
   { sel: '.docx-btn-fullscreen', kind: 'docx', action: 'fullscreen' },
   { sel: '.docx-container', kind: 'docx', action: 'fullscreen' },

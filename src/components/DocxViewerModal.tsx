@@ -3,6 +3,7 @@ import { useCtrlWheelZoom } from '../hooks/useCtrlWheelZoom';
 import {
   X,
   Download,
+  Printer,
   Edit3,
   FileText,
   Copy,
@@ -13,6 +14,7 @@ import {
   Loader2
 } from 'lucide-react';
 import { renderDocxToContainer, extractDocxTextAndHtml } from '../utils/docxViewer';
+import { printDocxAttachment, printErrorMessage } from '../utils/printAttachment';
 import { useFloatingWindow } from './useFloatingWindow';
 import { PageThumbnailSidebar, DomCloneThumb, splitDomPages, type DomPageSlice } from './PageThumbnailSidebar';
 
@@ -37,6 +39,8 @@ export const DocxViewerModal: React.FC<DocxViewerModalProps> = ({
   const [zoom, setZoom] = useState<number>(1.0);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isPrinting, setIsPrinting] = useState<boolean>(false);
+  const handlePrintRef = useRef<((host?: Document) => void) | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -119,6 +123,21 @@ export const DocxViewerModal: React.FC<DocxViewerModalProps> = ({
     }
   };
 
+  // 메모는 빼고 이 문서만 인쇄
+  const handlePrint = async (host?: Document) => {
+    if (isPrinting || isLoading) return;
+    setIsPrinting(true);
+    try {
+      await printDocxAttachment(data, title, host);
+    } catch (err) {
+      console.error('워드 인쇄 실패:', err);
+      alert(printErrorMessage(err));
+    } finally {
+      setIsPrinting(false);
+    }
+  };
+  handlePrintRef.current = handlePrint;
+
   // 다운로드 핸들러
   const handleDownload = () => {
     const link = document.createElement('a');
@@ -174,6 +193,11 @@ export const DocxViewerModal: React.FC<DocxViewerModalProps> = ({
         e.preventDefault();
         e.stopPropagation();
         onClose();
+      } else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyP') {
+        // Ctrl+P: 웹 화면 대신 이 문서만 인쇄
+        e.preventDefault();
+        e.stopPropagation();
+        handlePrintRef.current?.();
       }
     };
     window.addEventListener('keydown', handleKeyDown, true);
@@ -242,7 +266,7 @@ export const DocxViewerModal: React.FC<DocxViewerModalProps> = ({
           </div>
 
           {/* 우측 액션 버튼들 */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 sm:shrink-0">
             {onOpenEditor && (
               <button
                 type="button"
@@ -278,6 +302,17 @@ export const DocxViewerModal: React.FC<DocxViewerModalProps> = ({
                 <span>📝 메모로 가져오기</span>
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={(e) => handlePrint(e.currentTarget.ownerDocument)}
+              disabled={isPrinting || isLoading}
+              className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs font-medium flex items-center gap-1 transition-colors disabled:opacity-50"
+              title="이 워드 문서만 인쇄합니다 (단축키: Ctrl+P)"
+            >
+              {isPrinting ? <Loader2 size={14} className="animate-spin" /> : <Printer size={14} />}
+              <span className="hidden sm:inline">인쇄</span>
+            </button>
 
             <button
               type="button"
