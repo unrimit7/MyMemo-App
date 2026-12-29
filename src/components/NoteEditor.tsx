@@ -15,6 +15,7 @@ import {
 import { exportNoteToPdf, contentHasDocumentAttachments, type PdfAttachmentMode, type PdfToggleOpenState } from '../utils/exportPdf';
 import { PPTX_EDITING_ENABLED } from '../utils/featureFlags';
 import { resolveCardAction, buildImportBlock, importErrorMessage, withSavedAttachment, withRestoredOriginal, invalidateCardCaches } from '../utils/attachmentCardActions';
+import { printFromCard, printErrorMessage } from '../utils/printAttachment';
 import { hydratePptxInlineCards } from './pptxCardHydrator';
 import { getFolderHierarchyPath, updateTitleWithFolderPath, stripFolderPrefixFromTitle } from '../utils/folderPath';
 const PdfViewerModal = React.lazy(() => import('./PdfViewerModal').then((m) => ({ default: m.PdfViewerModal })));
@@ -2602,6 +2603,22 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           .catch((err) => {
             console.error('첨부 내용 가져오기 실패:', err);
             alert(importErrorMessage(cardAction.kind, err));
+          });
+      }
+      return;
+    }
+
+    // 2-2. 엑셀·한글 카드 [🖨️ 인쇄]: 메모는 빼고 그 파일만 인쇄
+    if (cardAction && cardAction.action === 'print') {
+      e.preventDefault();
+      e.stopPropagation();
+      const att = localAttachmentsRef.current[cardAction.attId] || localAttachments[cardAction.attId];
+      if (att && att.data) {
+        resolveAttachmentDataUrl(att)
+          .then((resolvedData) => printFromCard(cardAction.kind, resolvedData, cardAction.fileName || att.name, cardAction.attId, cardAction.el))
+          .catch((err) => {
+            console.error('첨부 인쇄 실패:', err);
+            alert(printErrorMessage(err));
           });
       }
       return;

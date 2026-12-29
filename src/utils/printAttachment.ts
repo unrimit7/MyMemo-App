@@ -1,0 +1,161 @@
+// 메모 전체가 아니라 첨부된 엑셀·한글 파일 하나만 인쇄한다. 엑셀·한셀·한글이 없는 PC에서도 브라우저만으로 끝나게 한다.
+import { buildSheetPrintPages, type PrintPage } from './excelPrint';
+import { parseExcelWorkbookWithStyles } from './excelViewer';
+import { detectExcelUnsupportedFeatures } from './excelLossDetector';
+import { getSvgViewBoxSize, loadHwpDocument, scopeSvgIds } from './hwpViewer';
+
+const MANY_PAGES = 200;
+
+const SERIF = 'MyMemoSerif';
+const SANS = 'MyMemoSans';
+const MONO = 'MyMemoMono';
+
+/** 문서의 글꼴이 PC에 하나도 없을 때 마지막으로 쓸, 앱에 들어 있는 글꼴. 원래 글꼴이 있으면 그것이 먼저 쓰인다 */
+export function withBundledFont(family: string): string {
+  const names = family.split(',').map((s) => s.trim()).filter((s) => s && !/^(serif|sans-serif|monospace)$/i.test(s));
+  const first = (names[0] || '').replace(/["']/g, '');
+  const last = /eq$|math/i.test(first)
+    ? ''
+    : /굴림체|돋움체|바탕체|gulimche|dotumche|batangche|coding|consolas|courier|mono/i.test(first)
+      ? MONO
+      : /바탕|명조|궁서|신문|batang|myeongjo|myungjo|gungsuh|serif|times|cambria|georgia/i.test(first) && !/sans/i.test(first)
+        ? SERIF
+        : SANS;
+  if (!last) return family;
+  // 이모지 글꼴에도 숫자 모양이 들어 있어, 그 앞에 넣지 않으면 숫자가 이모지로 찍힌다
+  const emoji = names.findIndex((n) => /emoji/i.test(n));
+  names.splice(emoji < 0 ? names.length : emoji, 0, last);
+  return [...names, last === SERIF ? 'serif' : last === MONO ? 'monospace' : 'sans-serif'].join(',');
+}
+
+function hasFont(name: string, sample: string): boolean {
+  const ctx = document.createElement('canvas').getContext('2d');
+  if (!ctx) return true;
+  const width = (family: string) => { ctx.font = `40px ${family}`; return ctx.measureText(sample).width; };
+  return ['monospace', 'serif'].some((base) => width(`'${name}', ${base}`) !== width(base));
+}
+
+const unescapeAttr = (s: string) => s.replace(/&apos;|&#39;/g, "'").replace(/&quot;/g, "'").replace(/&amp;/g, '&');
+
+function printDocumentHtml(pages: PrintPage[], title: string): string {
+  const font = (file: string) => new URL(`rhwp/fonts/${file}`, document.baseURI).href;
+  const sizes = [...new Set(pages.map((p) => `${p.widthMm}x${p.heightMm}`))];
+  const name = (p: PrintPage) => `s${sizes.indexOf(`${p.widthMm}x${p.heightMm}`)}`;
+  return `<!DOCTYPE html><html lang="ko"><head><meta charset="UTF-8"><title>${title.replace(/[<>&"]/g, '_')}</title><style>
+@font-face{font-family:${SERIF};src:url("${font('RHWPPublicBatang-Regular.woff2')}") format("woff2")}
+@font-face{font-family:${SANS};font-weight:400;src:url("${font('NanumGothic-Regular.woff2')}") format("woff2")}
+@font-face{font-family:${SANS};font-weight:700;src:url("${font('NanumGothic-Bold.woff2')}") format("woff2")}
+@font-face{font-family:"Latin Modern Math";src:url("${font('LatinModernMath-Regular.woff2')}") format("woff2")}
+@font-face{font-family:${MONO};src:url("${font('D2Coding-Regular.woff2')}") format("woff2")}
+${sizes.map((s, i) => { const [w, h] = s.split('x'); return `@page s${i}{size:${w}mm ${h}mm;margin:0}.s${i}{page:s${i};width:${w}mm;height:${h}mm}`; }).join('\n')}
+${sizes.length === 1 ? `@page{size:${sizes[0].split('x').map((n) => `${n}mm`).join(' ')};margin:0}` : '@page{margin:0}'}
+html,body{margin:0;padding:0;background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.page{position:relative;overflow:hidden;break-after:page;break-inside:avoid;box-sizing:border-box}
+.page:last-child{break-after:auto}
+.page>svg{display:block;width:100%;height:100%}
+.view{position:absolute;overflow:hidden;transform-origin:0 0}
+.layer{position:absolute}.layer>*{position:absolute;box-sizing:border-box}
+.t{display:flex;overflow:hidden;line-height:1.25;font-family:'Malgun Gothic',${SANS},sans-serif}
+.t>span{flex:none}
+.hf{position:absolute;display:grid;grid-template-columns:1fr 1fr 1fr;font:10pt 'Malgun Gothic',${SANS},sans-serif;white-space:pre-wrap}
+.hf>:nth-child(2){text-align:center}.hf>:nth-child(3){text-align:right}
+</style></head><body>${pages.map((p) => `<div class="page ${name(p)}">${p.html}</div>`).join('')}</body></html>`;
+}
+
+/**
+ * 대신 쓴 글꼴이 원래보다 조금 넓어 칸을 넘치면 글자를 줄여 끝이 잘리지 않게 한다.
+ * '셀에 맞춤' 칸과 숫자는 필요한 만큼, 일반 글자는 80%까지만 줄인다 (그보다 넘치면 엑셀처럼 칸에서 잘린다)
+ */
+function fitText(doc: Document) {
+  const jobs: { el: HTMLElement; px: number }[] = [];
+  doc.querySelectorAll<HTMLElement>('.t>.fit').forEach((el) => {
+    const box = el.parentElement!;
+    const cs = box.style;
+    const roomW = parseFloat(cs.width) - parseFloat(cs.paddingLeft || '0') - parseFloat(cs.paddingRight || '0');
+    const roomH = parseFloat(cs.height);
+    const wraps = el.style.whiteSpace === 'pre-wrap';
+    const ratio = wraps ? Math.sqrt((roomH + 1) / el.offsetHeight) : (roomW + 1) / el.offsetWidth;
+    if (ratio >= 1) return;
+    if (!wraps && !el.classList.contains('any') && ratio < 0.8) return;
+    jobs.push({ el, px: parseFloat(el.style.fontSize) * Math.max(ratio * 0.99, wraps ? 0.8 : 0.2) });
+  });
+  for (const { el, px } of jobs) el.style.fontSize = `${px}px`;
+}
+
+/** 쪽들을 숨긴 프레임에 넣고 브라우저 인쇄 창을 연다. host는 버튼을 누른 창의 문서 (독립 새 창이면 그 창에서 인쇄 창이 뜬다) */
+async function printPages(pages: PrintPage[], title: string, host: Document): Promise<void> {
+  if (pages.length === 0) throw new Error('인쇄할 내용이 없습니다.');
+  if (pages.length > MANY_PAGES && !(host.defaultView || window).confirm(`모두 ${pages.length}쪽입니다. 인쇄할까요?`)) return;
+  host.getElementById('mymemo-print-frame')?.remove();
+  const frame = host.createElement('iframe');
+  frame.id = 'mymemo-print-frame';
+  frame.setAttribute('aria-hidden', 'true');
+  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
+  host.body.appendChild(frame);
+  const win = frame.contentWindow!;
+  const doc = win.document;
+  doc.open();
+  doc.write(printDocumentHtml(pages, title));
+  doc.close();
+  doc.querySelectorAll('[font-family]').forEach((el) => el.setAttribute('font-family', withBundledFont(unescapeAttr(el.getAttribute('font-family') || ''))));
+  doc.querySelectorAll<HTMLElement>('.t>span').forEach((el) => {
+    if (el.style.fontFamily) el.style.fontFamily = withBundledFont(el.style.fontFamily);
+  });
+  // 배치를 한 번 계산시켜 필요한 글꼴만 받게 한 뒤, 글꼴과 그림이 준비되면 인쇄한다
+  void doc.body.offsetHeight;
+  await Promise.race([
+    Promise.all([doc.fonts?.ready, ...Array.from(doc.images).map((img) => img.decode().catch(() => undefined))]),
+    new Promise((resolve) => setTimeout(resolve, 10000)),
+  ]);
+  fitText(doc);
+  win.addEventListener('afterprint', () => setTimeout(() => frame.remove(), 1000));
+  win.focus();
+  win.print();
+}
+
+export async function printExcelAttachment(data: string, title: string, sheetName?: string, host: Document = document): Promise<void> {
+  const parsed = await parseExcelWorkbookWithStyles(data);
+  const sheet = sheetName && parsed.sheets[sheetName] ? sheetName : parsed.sheetNames[0];
+  if (data.startsWith('data:') && /\.xls[xm]$/i.test(title)) {
+    const report = await detectExcelUnsupportedFeatures(data);
+    const missing = [report.hasCharts ? '차트' : '', report.hasUnpreservedDrawings ? '도형' : ''].filter(Boolean).join('·');
+    if (missing && !(host.defaultView || window).confirm(`이 파일에 있는 ${missing}은(는) 인쇄에 나오지 않습니다. 나머지만 인쇄할까요?`)) return;
+  }
+  await printPages(buildSheetPrintPages(parsed, sheet, title), title.replace(/\.[^.]+$/, ''), host);
+}
+
+function svgPage(svg: string): PrintPage {
+  const size = getSvgViewBoxSize(svg) || { width: 793.7, height: 1122.5 };
+  const mm = (px: number) => Math.round((px * 25.4 * 10) / 96) / 10;
+  let [w, h] = [mm(size.width), mm(size.height)];
+  // 편집기는 쪽 크기를 1mm 안쪽으로 반올림해 준다. 프린터가 표준 용지로 알아보게 맞춘다
+  for (const [a, b] of [[210, 297], [297, 420], [148, 210], [257, 364], [182, 257], [215.9, 279.4], [215.9, 355.6]]) {
+    if (Math.abs(Math.min(w, h) - a) < 1 && Math.abs(Math.max(w, h) - b) < 1) [w, h] = w < h ? [a, b] : [b, a];
+  }
+  return { widthMm: w, heightMm: h, html: scopeSvgIds(svg) };
+}
+
+export async function printHwpSvgPages(svgs: string[], title: string, host: Document = document): Promise<void> {
+  // 한글 수식의 글자는 한글 프로그램의 수식 글꼴에만 있는 기호라, 글꼴이 없으면 다른 모양으로 찍힌다
+  if (svgs.some((s) => /font-family="HyhwpEQ"/.test(s)) && !hasFont('HyhwpEQ', '\ue0fc\ue047')
+    && !(host.defaultView || window).confirm('이 PC에는 한글 수식 글꼴이 없어 문서 속 수식이 깨져 인쇄될 수 있습니다. 그대로 인쇄할까요?')) return;
+  await printPages(svgs.map(svgPage), title.replace(/\.[^.]+$/, ''), host);
+}
+
+export async function printHwpAttachment(data: string, title: string, attId?: string, host: Document = document): Promise<void> {
+  const doc = await loadHwpDocument(data, attId);
+  const svgs = Array.from({ length: doc.pageCount() }, (_, i) => doc.renderPageSvgWithProfile(i, 'print'));
+  await printHwpSvgPages(svgs, title, host);
+}
+
+/** 메모 카드의 [인쇄] 버튼. 엑셀은 카드에서 보고 있는 시트를 인쇄한다 */
+export async function printFromCard(kind: string, data: string, title: string, attId: string, button: HTMLElement): Promise<void> {
+  const host = button.ownerDocument;
+  if (kind === 'hwp') return printHwpAttachment(data, title, attId, host);
+  const pill = button.closest('.excel-inline-viewer')?.querySelector('.excel-sheet-pill[data-active="true"]');
+  return printExcelAttachment(data, title, pill?.getAttribute('data-sheet-name') || undefined, host);
+}
+
+export function printErrorMessage(err: unknown): string {
+  return `인쇄하지 못했습니다: ${err instanceof Error ? err.message : '알 수 없는 오류'}`;
+}

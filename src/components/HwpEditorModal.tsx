@@ -9,6 +9,7 @@ import {
   FolderDown,
   RotateCcw,
   FileText,
+  Printer,
 } from 'lucide-react';
 import { createEditor, type RhwpEditor } from '@rhwp/editor';
 import { useFloatingWindow } from './useFloatingWindow';
@@ -23,6 +24,7 @@ import {
   type OfficeDraft,
 } from '../utils/draftStorage';
 import { useOfficeShortcuts } from '../utils/useOfficeShortcuts';
+import { printHwpSvgPages, printErrorMessage } from '../utils/printAttachment';
 import { saveFileAs } from '../utils/fileSavePicker';
 import {
   type FileHandleContext,
@@ -83,6 +85,8 @@ export const HwpEditorModal: React.FC<HwpEditorModalProps> = ({
 }) => {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [isPrinting, setIsPrinting] = useState<boolean>(false);
+  const handlePrintRef = useRef<((host?: Document) => void) | null>(null);
   const [saveSuccess, setSaveSuccess] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [hasChanges, setHasChanges] = useState<boolean>(false);
@@ -606,6 +610,25 @@ export const HwpEditorModal: React.FC<HwpEditorModalProps> = ({
     }
   };
 
+  // 메모는 빼고 이 문서만 인쇄 (편집기 화면의 현재 내용 그대로, 저장은 하지 않음)
+  const handlePrint = async (host?: Document) => {
+    const editor = editorRef.current;
+    if (!editor || isPrinting) return;
+    setIsPrinting(true);
+    try {
+      const total = await editor.pageCount();
+      const svgs: string[] = [];
+      for (let i = 0; i < total; i++) svgs.push(await editor.getPageSvg(i, { profile: 'print' }));
+      await printHwpSvgPages(svgs, title, host);
+    } catch (err) {
+      console.error('한글 인쇄 실패:', err);
+      alert(printErrorMessage(err));
+    } finally {
+      setIsPrinting(false);
+    }
+  };
+  handlePrintRef.current = handlePrint;
+
   // 다른 이름으로 저장 (showSaveFilePicker 연동)
   const handleSaveAs = async (options?: { bypassTrackWarning?: boolean }) => {
     if (!editorRef.current) return;
@@ -702,11 +725,15 @@ export const HwpEditorModal: React.FC<HwpEditorModalProps> = ({
         e.preventDefault();
         e.stopPropagation();
         iframe.contentWindow?.parent.postMessage({ type: 'MYMEMO_OFFICE_SAVE' }, targetOrigin);
+      } else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyP') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        handlePrintRef.current?.();
       }
     };
 
     try {
-      iframe.contentWindow.addEventListener('keydown', handleIframeKeyDown);
+      iframe.contentWindow.addEventListener('keydown', handleIframeKeyDown, true);
     } catch (err) {
       console.warn('rhwp iframe keydown 리스너 등록 실패:', err);
     }
@@ -724,7 +751,7 @@ export const HwpEditorModal: React.FC<HwpEditorModalProps> = ({
 
     return () => {
       try {
-        iframe.contentWindow?.removeEventListener('keydown', handleIframeKeyDown);
+        iframe.contentWindow?.removeEventListener('keydown', handleIframeKeyDown, true);
       } catch {}
       window.removeEventListener('message', handleMessage);
     };
@@ -760,6 +787,7 @@ export const HwpEditorModal: React.FC<HwpEditorModalProps> = ({
   useOfficeShortcuts({
     enabled: isOpen,
     onSave: () => handleSave(),
+    onPrint: () => handlePrint(),
     onClose: handleClose,
     hasChanges,
     onConfirmCloseNeeded: () => setShowExitConfirm(true),
@@ -859,6 +887,18 @@ export const HwpEditorModal: React.FC<HwpEditorModalProps> = ({
             {isSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
             <span>저장 및 반영</span>
           </button>
+
+          {/* 이 문서만 인쇄 */}
+          <button
+              type="button"
+              onClick={(e) => handlePrint(e.currentTarget.ownerDocument)}
+              disabled={isPrinting || isLoading}
+              className="flex items-center gap-1 px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-semibold border border-slate-700 transition-all active:scale-95 disabled:opacity-50"
+              title="지금 편집 중인 한글 문서만 인쇄합니다. 저장하지 않은 내용도 나옵니다 (단축키: Ctrl+P)"
+            >
+              {isPrinting ? <Loader2 size={14} className="animate-spin" /> : <Printer size={14} />}
+              <span className="hidden md:inline">인쇄</span>
+            </button>
 
           {/* 다운로드 버튼 */}
           <button

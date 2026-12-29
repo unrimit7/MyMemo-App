@@ -4,6 +4,7 @@ import {
   X, 
   Search, 
   Download, 
+  Printer,
   Edit3, 
   FileSpreadsheet, 
   Copy, 
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import { parseExcelWorkbook, parseExcelWorkbookWithStyles, sheetRowsToMarkdownTable, buildMergeMap, getColumnLabel, borderCss, cellLook, placeImages, type ParsedWorkbook } from '../utils/excelViewer';
 import type { SheetImage } from '../utils/excelMetrics';
+import { printExcelAttachment, printErrorMessage } from '../utils/printAttachment';
 import { useFloatingWindow } from './useFloatingWindow';
 import { PageThumbnailSidebar, SheetGridThumb } from './PageThumbnailSidebar';
 
@@ -178,6 +180,23 @@ export const ExcelViewerModal: React.FC<ExcelViewerModalProps> = ({
     }
   };
 
+  // 메모는 빼고 이 문서만 인쇄
+  const [isPrinting, setIsPrinting] = useState<boolean>(false);
+  const handlePrintRef = useRef<((host?: Document) => void) | null>(null);
+  const handlePrint = async (host?: Document) => {
+    if (isPrinting) return;
+    setIsPrinting(true);
+    try {
+      await printExcelAttachment(data, title, activeSheetName, host);
+    } catch (err) {
+      console.error('첨부 인쇄 실패:', err);
+      alert(printErrorMessage(err));
+    } finally {
+      setIsPrinting(false);
+    }
+  };
+  handlePrintRef.current = handlePrint;
+
   // 다운로드 핸들러
   const handleDownload = () => {
     const link = document.createElement('a');
@@ -198,6 +217,11 @@ export const ExcelViewerModal: React.FC<ExcelViewerModalProps> = ({
         e.preventDefault();
         e.stopPropagation();
         onClose();
+      } else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyP') {
+        // Ctrl+P: 웹 화면 대신 이 문서만 인쇄
+        e.preventDefault();
+        e.stopPropagation();
+        handlePrintRef.current?.();
       } else if (e.altKey && e.key === 'Enter') {
         // Alt+Enter: 화면 전체로 크게 보기 켜기/끄기
         e.preventDefault();
@@ -330,6 +354,17 @@ export const ExcelViewerModal: React.FC<ExcelViewerModalProps> = ({
                 <span>📝 메모로 가져오기</span>
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={(e) => handlePrint(e.currentTarget.ownerDocument)}
+              disabled={isPrinting}
+              className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-750 text-slate-200 rounded-lg text-xs font-medium border border-slate-700 flex items-center gap-1.5 transition-colors active:scale-95 disabled:opacity-50"
+              title="지금 보이는 시트만 인쇄합니다 (단축키: Ctrl+P)"
+            >
+              <Printer size={14} />
+              <span className="">인쇄</span>
+            </button>
 
             <button
               type="button"

@@ -10,6 +10,7 @@ import {
   RotateCcw,
   Loader2,
   FolderDown,
+  Printer,
 } from 'lucide-react';
 import { createUniver, defaultTheme, LocaleType, mergeLocales } from '@univerjs/presets';
 import { UniverSheetsCorePreset } from '@univerjs/preset-sheets-core';
@@ -34,6 +35,7 @@ import {
   type OfficeDraft,
 } from '../utils/draftStorage';
 import { useOfficeShortcuts } from '../utils/useOfficeShortcuts';
+import { printExcelAttachment, printErrorMessage } from '../utils/printAttachment';
 import { saveFileAs } from '../utils/fileSavePicker';
 import {
   type FileHandleContext,
@@ -76,6 +78,7 @@ export const ExcelEditorModal: React.FC<ExcelEditorModalProps> = ({
 
   const [hasChanges, setHasChanges] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [isPrinting, setIsPrinting] = useState<boolean>(false);
   const [saveToast, setSaveToast] = useState<string | null>(null);
   const [errorToast, setErrorToast] = useState<string | null>(null);
   const [isFallbackMode, setIsFallbackMode] = useState(false);
@@ -819,6 +822,25 @@ export const ExcelEditorModal: React.FC<ExcelEditorModalProps> = ({
     }
   };
 
+  // 메모는 빼고 지금 보고 있는 시트만 인쇄 (저장하지 않은 수정 내용 포함, 저장은 하지 않음)
+  const handlePrint = async (host?: Document) => {
+    if (!univerAPIRef.current || isPrinting) return;
+    setIsPrinting(true);
+    try {
+      await commitCellEdit();
+      const activeWb = univerAPIRef.current.getActiveWorkbook();
+      if (!activeWb) throw new Error('문서가 아직 열리지 않았습니다.');
+      const sheetName = activeWb.getActiveSheet()?.getSheetName?.();
+      const dataUrl = await univerSnapshotToDataUrl(activeWb.save(), format, engine, currentDataRef.current, [...structuralOpsRef.current]);
+      await printExcelAttachment(dataUrl, title, sheetName, host);
+    } catch (err) {
+      console.error('엑셀 인쇄 실패:', err);
+      alert(printErrorMessage(err));
+    } finally {
+      setIsPrinting(false);
+    }
+  };
+
   // 다른 이름으로 저장 (showSaveFilePicker 연동)
   const handleSaveAs = async () => {
     if (!univerAPIRef.current) return;
@@ -923,6 +945,7 @@ export const ExcelEditorModal: React.FC<ExcelEditorModalProps> = ({
     onSave: async () => {
       await handleSave();
     },
+    onPrint: () => handlePrint(),
     onClose: handleRequestClose,
     hasChanges,
     onConfirmCloseNeeded: () => {
@@ -1182,6 +1205,18 @@ export const ExcelEditorModal: React.FC<ExcelEditorModalProps> = ({
             >
               <FolderDown size={14} />
               <span className="hidden sm:inline">다른 이름으로 저장</span>
+            </button>
+
+            {/* 이 문서만 인쇄 */}
+            <button
+              type="button"
+              onClick={(e) => handlePrint(e.currentTarget.ownerDocument)}
+              disabled={isPrinting}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium border border-slate-700 transition-colors cursor-pointer disabled:opacity-50"
+              title="지금 편집 중인 시트만 인쇄합니다. 저장하지 않은 내용도 나옵니다 (단축키: Ctrl+P)"
+            >
+              {isPrinting ? <Loader2 size={14} className="animate-spin" /> : <Printer size={14} />}
+              <span className="hidden sm:inline">인쇄</span>
             </button>
 
             {/* 다운로드 버튼 */}

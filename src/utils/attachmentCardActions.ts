@@ -10,7 +10,7 @@ import { loadPdfDocument, extractPdfText, invalidatePdfCache } from './pdfViewer
 import { extractPptxTextAndMarkdown, invalidatePptxCache } from './pptxViewer';
 
 export type CardKind = 'excel' | 'docx' | 'hwp' | 'pdf' | 'pptx';
-export type CardActionType = 'fullscreen' | 'edit' | 'import';
+export type CardActionType = 'fullscreen' | 'edit' | 'import' | 'print';
 
 export interface CardAction {
   kind: CardKind;
@@ -23,6 +23,7 @@ export interface CardAction {
 // 클릭 대상 → 카드 동작. 앞에 있는 선택자가 먼저 판정된다 (버튼이 카드 본문보다 우선).
 const CARD_SELECTORS: { sel: string; kind: CardKind; action: CardActionType }[] = [
   { sel: '.excel-btn-edit', kind: 'excel', action: 'edit' },
+  { sel: '.excel-btn-print', kind: 'excel', action: 'print' },
   { sel: '.excel-btn-import', kind: 'excel', action: 'import' },
   { sel: '.excel-btn-fullscreen', kind: 'excel', action: 'fullscreen' },
   { sel: '.docx-btn-edit', kind: 'docx', action: 'edit' },
@@ -30,6 +31,7 @@ const CARD_SELECTORS: { sel: string; kind: CardKind; action: CardActionType }[] 
   { sel: '.docx-btn-fullscreen', kind: 'docx', action: 'fullscreen' },
   { sel: '.docx-container', kind: 'docx', action: 'fullscreen' },
   { sel: '.hwp-btn-edit', kind: 'hwp', action: 'edit' },
+  { sel: '.hwp-btn-print', kind: 'hwp', action: 'print' },
   { sel: '.hwp-btn-import', kind: 'hwp', action: 'import' },
   { sel: '.hwp-btn-fullscreen', kind: 'hwp', action: 'fullscreen' },
   { sel: '.hwp-svg-container', kind: 'hwp', action: 'fullscreen' },

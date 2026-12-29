@@ -17,6 +17,7 @@ const DocxEditorModal = React.lazy(() => import('./DocxEditorModal').then((m) =>
 const HwpEditorModal = React.lazy(() => import('./HwpEditorModal').then((m) => ({ default: m.HwpEditorModal })));
 const PdfEditorModal = React.lazy(() => import('./PdfEditorModal').then((m) => ({ default: m.PdfEditorModal })));
 import { resolveCardAction, buildImportBlock, importErrorMessage, withSavedAttachment, withRestoredOriginal, invalidateCardCaches } from '../utils/attachmentCardActions';
+import { printFromCard, printErrorMessage } from '../utils/printAttachment';
 import { hydratePptxInlineCards } from './pptxCardHydrator';
 import { invalidateExcelCache, switchExcelInlineSheet, hydrateExcelInlineStyles } from '../utils/excelViewer';
 import {
@@ -648,6 +649,7 @@ export const FloatingNoteWindow: React.FC<FloatingNoteWindowProps> = ({
       const att = cardAction.attId ? note.attachments?.[cardAction.attId] : undefined;
       const handled =
         cardAction.action === 'import'
+        || cardAction.action === 'print'
         || (cardAction.action === 'edit' && cardAction.kind !== 'excel' && cardAction.kind !== 'pptx')
         || (cardAction.action === 'fullscreen' && (cardAction.kind === 'pptx' || cardAction.el.classList.contains('docx-container')));
       if (handled) {
@@ -664,6 +666,13 @@ export const FloatingNoteWindow: React.FC<FloatingNoteWindowProps> = ({
             .catch((err) => {
               console.error('첨부 내용 가져오기 실패:', err);
               alert(importErrorMessage(cardAction.kind, err));
+            });
+        } else if (cardAction.action === 'print') {
+          resolveAttachmentDataUrl(att)
+            .then((resolvedData) => printFromCard(cardAction.kind, resolvedData, title, cardAction.attId, cardAction.el))
+            .catch((err) => {
+              console.error('첨부 인쇄 실패:', err);
+              alert(printErrorMessage(err));
             });
         } else if (cardAction.action === 'edit') {
           resolveAttachmentDataUrl(att).then((resolvedData) => {

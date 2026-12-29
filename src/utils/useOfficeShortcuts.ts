@@ -3,6 +3,8 @@ import { useEffect, useRef } from 'react';
 export interface UseOfficeShortcutsOptions {
   enabled?: boolean;
   onSave?: () => void | Promise<void>;
+  /** Ctrl+P: 웹 화면 대신 편집 중인 문서만 인쇄 */
+  onPrint?: () => void;
   onClose?: () => void;
   hasChanges?: boolean;
   onConfirmCloseNeeded?: () => void;
@@ -21,6 +23,7 @@ export interface UseOfficeShortcutsOptions {
 export function useOfficeShortcuts({
   enabled = true,
   onSave,
+  onPrint,
   onClose,
   hasChanges = false,
   onConfirmCloseNeeded,
@@ -52,6 +55,14 @@ export function useOfficeShortcuts({
             isSavingRef.current = false;
           }, 500);
         }
+        return;
+      }
+
+      // 1-1. Ctrl+P: 문서만 인쇄
+      if (isCtrlOrMeta && key === 'p' && onPrint) {
+        e.preventDefault();
+        e.stopPropagation();
+        onPrint();
         return;
       }
 
@@ -93,5 +104,5 @@ export function useOfficeShortcuts({
     return () => {
       window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [enabled, onSave, onClose, hasChanges, onConfirmCloseNeeded, isEditingCellOrDialog, toggleFullscreen]);
+  }, [enabled, onSave, onPrint, onClose, hasChanges, onConfirmCloseNeeded, isEditingCellOrDialog, toggleFullscreen]);
 }

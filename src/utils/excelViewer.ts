@@ -46,6 +46,13 @@ export interface CellVisualInfo {
   valign?: 'top' | 'middle' | 'bottom';
   wrap?: boolean;
   align?: 'left' | 'center' | 'right';
+  underline?: boolean;
+  strike?: boolean;
+  /** 셀에 맞춤 */
+  shrink?: boolean;
+  indent?: number;
+  /** 글자 방향(도) 또는 세로쓰기 */
+  rotation?: number | 'vertical';
   border?: {
     top?: boolean;
     bottom?: boolean;
@@ -72,6 +79,28 @@ export interface ParsedWorkbook {
   hiddenCols?: Record<string, number[]>;
   /** 시트 전체 모양 (기본 크기·격자선·그림). 원본 서식까지 읽은 경우에만 있다 */
   layouts?: Record<string, SheetLayout>;
+  /** 시트별 인쇄 설정 (용지·방향·배율·여백 등) */
+  printSetups?: Record<string, SheetPrintSetup>;
+}
+
+export interface SheetPrintSetup {
+  paperSize?: number;
+  orientation?: string;
+  scale?: number;
+  fitToPage?: boolean;
+  fitToWidth?: number;
+  fitToHeight?: number;
+  horizontalCentered?: boolean;
+  verticalCentered?: boolean;
+  showGridLines?: boolean;
+  /** 여백(인치) */
+  margins?: { left: number; right: number; top: number; bottom: number; header: number; footer: number };
+  printArea?: string;
+  printTitlesRow?: string;
+  /** 이 행(0부터) 앞에서 쪽을 나눈다 */
+  rowBreaks?: number[];
+  header?: string;
+  footer?: string;
 }
 
 export interface SheetLayout {
@@ -1276,6 +1305,7 @@ export async function parseExcelWorkbookWithStyles(dataOrUrl: string, cacheKey?:
     const hiddenRows: Record<string, number[]> = {};
     const hiddenCols: Record<string, number[]> = {};
     const layouts: Record<string, SheetLayout> = {};
+    const printSetups: Record<string, SheetPrintSetup> = {};
     const mdw = await readDigitWidth(bytes);
 
     wb.worksheets.forEach((ws: any) => {
@@ -1285,6 +1315,12 @@ export async function parseExcelWorkbookWithStyles(dataOrUrl: string, cacheKey?:
       const rows: (string | number)[][] = [];
       const sheetStyles: CellVisualInfo[][] = [];
       const metrics = sheetMetrics(ws, mdw);
+      printSetups[sName] = {
+        ...ws.pageSetup,
+        rowBreaks: (ws.rowBreaks || []).map((b: any) => Number(b.id)).filter((n: number) => n > 0),
+        header: ws.headerFooter?.oddHeader || undefined,
+        footer: ws.headerFooter?.oddFooter || undefined,
+      };
       const images = readSheetImages(wb, ws, metrics);
       layouts[sName] = {
         defaultColPx: metrics.defaultColPx,
@@ -1347,6 +1383,8 @@ export async function parseExcelWorkbookWithStyles(dataOrUrl: string, cacheKey?:
           if (rawVal && typeof rawVal === 'object') {
             // 1. 수식(formula) 객체 처리
             if ('formula' in rawVal) {
+              // ExcelJS는 계산 결과가 0이나 빈 글이면 value에서 빼 버린다. 셀에 남은 저장값을 되살려 수식 글자가 그대로 보이지 않게 한다
+              if (rawVal.result === undefined && cell.result !== undefined) rawVal = { ...rawVal, result: cell.result };
               const formulaStr = String(rawVal.formula || '');
               const hasVolatile = formulaStr.includes('TODAY') || formulaStr.includes('NOW');
               const hasCachedResult = rawVal.result !== undefined && rawVal.result !== null;
@@ -1465,6 +1503,11 @@ export async function parseExcelWorkbookWithStyles(dataOrUrl: string, cacheKey?:
             valign: alignment.vertical === 'top' || alignment.vertical === 'middle' ? alignment.vertical : 'bottom',
             wrap: !!alignment.wrapText,
             align,
+            underline: !!font.underline && font.underline !== 'none',
+            strike: !!font.strike,
+            shrink: !!alignment.shrinkToFit,
+            indent: alignment.indent || 0,
+            rotation: alignment.textRotation || undefined,
             border: hasBorder ? {
               top: !!border.top?.style,
               bottom: !!border.bottom?.style,
@@ -1510,6 +1553,7 @@ export async function parseExcelWorkbookWithStyles(dataOrUrl: string, cacheKey?:
       hiddenRows,
       hiddenCols,
       layouts,
+      printSetups,
     };
 
     if (dataSignature) {

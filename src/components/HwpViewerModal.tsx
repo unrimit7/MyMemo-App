@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { X, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Download, FileText, Check, RotateCw, Edit3 } from 'lucide-react';
+import { X, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Download, Printer, FileText, Check, RotateCw, Edit3 } from 'lucide-react';
 import { loadHwpDocument, renderHwpPageToSvg, extractHwpText, rotateSvg, getSvgViewBoxSize } from '../utils/hwpViewer';
 import type { HwpDocument } from '@rhwp/core';
+import { printHwpAttachment, printErrorMessage } from '../utils/printAttachment';
 import { useFloatingWindow } from './useFloatingWindow';
 import { useWheelPageNavigation } from '../hooks/useWheelPageNavigation';
 import { PageThumbnailSidebar, SvgStringThumb } from './PageThumbnailSidebar';
@@ -36,6 +37,23 @@ export const HwpViewerModal: React.FC<HwpViewerModalProps> = ({
   const [renderError, setRenderError] = useState<string | null>(null);
   const [svgHtml, setSvgHtml] = useState<string>('');
   const [isCopied, setIsCopied] = useState<boolean>(false);
+
+  // 메모는 빼고 이 문서만 인쇄
+  const [isPrinting, setIsPrinting] = useState<boolean>(false);
+  const handlePrintRef = useRef<((host?: Document) => void) | null>(null);
+  const handlePrint = async (host?: Document) => {
+    if (isPrinting || isLoading) return;
+    setIsPrinting(true);
+    try {
+      await printHwpAttachment(data, title, attId, host);
+    } catch (err) {
+      console.error('첨부 인쇄 실패:', err);
+      alert(printErrorMessage(err));
+    } finally {
+      setIsPrinting(false);
+    }
+  };
+  handlePrintRef.current = handlePrint;
 
   const containerRef = useRef<HTMLDivElement>(null);
   const lastTapRef = useRef<number>(0);
@@ -246,6 +264,10 @@ export const HwpViewerModal: React.FC<HwpViewerModalProps> = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();
+      } else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyP') {
+        // Ctrl+P: 웹 화면 대신 이 문서만 인쇄
+        e.preventDefault();
+        handlePrintRef.current?.();
       } else if (e.key === 'ArrowLeft') {
         setCurrentPage((prev) => Math.max(1, prev - 1));
       } else if (e.key === 'ArrowRight') {
@@ -429,6 +451,17 @@ export const HwpViewerModal: React.FC<HwpViewerModalProps> = ({
           >
             {isCopied ? <Check size={14} className="text-emerald-400" /> : <FileText size={14} className="text-blue-400" />}
             <span className="hidden md:inline">{isCopied ? '복사 완료!' : '본문 추출'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={(e) => handlePrint(e.currentTarget.ownerDocument)}
+            disabled={isPrinting || isLoading}
+            className="flex items-center gap-1 p-1.5 sm:px-2.5 sm:py-1.5 bg-slate-800 hover:bg-slate-750 text-slate-200 rounded-lg text-xs font-semibold border border-slate-700 transition-all active:scale-95 disabled:opacity-50"
+            title="이 한글 문서만 인쇄합니다 (단축키: Ctrl+P)"
+          >
+            <Printer size={14} />
+            <span className="hidden md:inline">인쇄</span>
           </button>
 
           <button
