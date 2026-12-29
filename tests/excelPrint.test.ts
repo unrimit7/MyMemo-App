@@ -3,7 +3,7 @@
 import { describe, it, expect } from 'vitest';
 import ExcelJS from 'exceljs';
 import { parseExcelWorkbookWithStyles } from '../src/utils/excelViewer';
-import { buildSheetPrintPages, headerFooterText, paginate, parsePrintAreas } from '../src/utils/excelPrint';
+import { buildSheetPrintPages, evenSideMargins, hasUnevenSideMargins, headerFooterText, paginate, parsePrintAreas } from '../src/utils/excelPrint';
 import { withBundledFont } from '../src/utils/printAttachment';
 
 async function pagesOf(make: (ws: ExcelJS.Worksheet) => void) {
@@ -57,6 +57,17 @@ describe('엑셀 첨부 인쇄', () => {
     const [p] = await pagesOf((ws) => { ws.getCell('A1').value = { formula: 'IF(B1>1,3,IF(B1>0,2,0))', result: 0 } as any; });
     expect(p.html).not.toContain('IF(');
     expect(p.html).toContain('>0<');
+  });
+
+  it('좌우 여백이 다르면 알아보고, 가운데 맞춤은 인쇄 폭을 바꾸지 않는다', () => {
+    const margins = { left: 1.16, right: 0.4, top: 0.4, bottom: 0.4, header: 0.3, footer: 0.3 };
+    expect(hasUnevenSideMargins({ margins })).toBe(true);
+    expect(hasUnevenSideMargins({ margins: { ...margins, right: 1.12 } })).toBe(false);
+    const even = evenSideMargins({ margins });
+    expect(even.margins!.left).toBeCloseTo(0.78);
+    expect(even.margins!.right).toBeCloseTo(0.78);
+    expect(even.margins!.top).toBe(0.4);
+    expect(margins.left).toBe(1.16);
   });
 
   it('빈 시트는 쪽이 없다', async () => {

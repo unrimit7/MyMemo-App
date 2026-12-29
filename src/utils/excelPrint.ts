@@ -22,6 +22,20 @@ const PAPER_MM: Record<number, [number, number]> = {
   1: [215.9, 279.4], 5: [215.9, 355.6], 7: [184.2, 266.7], 8: [297, 420], 9: [210, 297], 11: [148, 210], 12: [257, 364], 13: [182, 257],
 };
 
+/** 파일에 적힌 왼쪽·오른쪽 여백이 눈에 띄게(2mm 넘게) 다른지 */
+export function hasUnevenSideMargins(setup?: SheetPrintSetup): boolean {
+  const m = setup?.margins;
+  return !!m && Math.abs(m.left - m.right) * 25.4 > 2;
+}
+
+/** 왼쪽·오른쪽 여백의 합은 그대로 두고 똑같이 나눈다. 인쇄 폭과 배율은 바뀌지 않는다 */
+export function evenSideMargins(setup: SheetPrintSetup): SheetPrintSetup {
+  const m = setup.margins;
+  if (!m) return setup;
+  const side = (m.left + m.right) / 2;
+  return { ...setup, horizontalCentered: true, margins: { ...m, left: side, right: side } };
+}
+
 export function escapeHtml(s: unknown): string {
   return String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }

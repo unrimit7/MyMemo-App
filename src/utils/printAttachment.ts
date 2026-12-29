@@ -1,6 +1,6 @@
 // 메모 전체가 아니라 첨부된 엑셀·한글 파일 하나만 인쇄한다. 엑셀·한셀·한글이 없는 PC에서도 브라우저만으로 끝나게 한다.
-import { buildSheetPrintPages, type PrintPage } from './excelPrint';
-import { parseExcelWorkbookWithStyles } from './excelViewer';
+import { buildSheetPrintPages, evenSideMargins, hasUnevenSideMargins, type PrintPage } from './excelPrint';
+import { parseExcelWorkbookWithStyles, type SheetPrintSetup } from './excelViewer';
 import { detectExcelUnsupportedFeatures } from './excelLossDetector';
 import { getSvgViewBoxSize, loadHwpDocument, scopeSvgIds } from './hwpViewer';
 
@@ -113,6 +113,41 @@ async function printPages(pages: PrintPage[], title: string, host: Document): Pr
   win.print();
 }
 
+/** 좌우 여백을 어떻게 할지 묻는 작은 창. 기본 선택은 항상 '종이 가운데로'(사용자 결정, 2026-12-29). 취소하면 null */
+function askSideMargins(setup: SheetPrintSetup, host: Document): Promise<'center' | 'file' | null> {
+  const mm = (inch: number) => Math.round(inch * 25.4);
+  const { left, right } = setup.margins!;
+  const dialog = host.createElement('dialog');
+  dialog.id = 'mymemo-print-margin';
+  dialog.style.cssText = 'margin:auto;max-width:min(92vw,400px);padding:20px;border:1px solid #334155;border-radius:14px;background:#0f172a;color:#e2e8f0;font:14px/1.55 sans-serif';
+  const button = (value: string, title: string, desc: string) =>
+    `<button type="button" value="${value}" style="display:block;width:100%;margin-top:10px;padding:11px 14px;text-align:left;border:1px solid ${value === 'center' ? '#6366f1' : '#475569'};border-radius:10px;background:${value === 'center' ? '#312e81' : '#1e293b'};color:inherit;cursor:pointer"><b>${title}</b><br><span style="font-size:12px;color:#94a3b8">${desc}</span></button>`;
+  dialog.innerHTML =
+    `<b style="font-size:15px">인쇄 위치</b><div style="margin-top:4px;font-size:13px;color:#cbd5e1">이 파일은 왼쪽 여백 ${mm(left)}mm, 오른쪽 여백 ${mm(right)}mm로 저장되어 있습니다.</div>` +
+    button('center', '종이 가운데로 (기본)', `양쪽 여백을 ${mm((left + right) / 2)}mm로 똑같이 맞춥니다. 파일은 바뀌지 않습니다.`) +
+    button('file', '파일 여백 그대로', '파일에 저장된 여백대로 인쇄합니다.') +
+    '<button type="button" value="" style="display:block;margin:14px 0 0 auto;padding:6px 12px;border:0;background:none;color:#94a3b8;cursor:pointer">취소</button>';
+  host.body.appendChild(dialog);
+  return new Promise((resolve) => {
+    dialog.addEventListener('click', (e) => {
+      const picked = (e.target as HTMLElement).closest('button');
+      if (picked) dialog.close(picked.value);
+    });
+    dialog.addEventListener('close', () => {
+      const value = dialog.returnValue;
+      dialog.remove();
+      resolve(value === 'center' || value === 'file' ? value : null);
+    });
+    dialog.showModal();
+    dialog.querySelector<HTMLButtonElement>('button[value="center"]')?.focus();
+  });
+}
+
+/** 여백을 고르는 창이 떠 있으면 Esc는 그 창만 닫아야 한다 */
+export function isPrintDialogOpen(): boolean {
+  return !!document.getElementById('mymemo-print-margin');
+}
+
 export async function printExcelAttachment(data: string, title: string, sheetName?: string, host: Document = document): Promise<void> {
   const parsed = await parseExcelWorkbookWithStyles(data);
   const sheet = sheetName && parsed.sheets[sheetName] ? sheetName : parsed.sheetNames[0];
@@ -120,6 +155,13 @@ export async function printExcelAttachment(data: string, title: string, sheetNam
     const report = await detectExcelUnsupportedFeatures(data);
     const missing = [report.hasCharts ? '차트' : '', report.hasUnpreservedDrawings ? '도형' : ''].filter(Boolean).join('·');
     if (missing && !(host.defaultView || window).confirm(`이 파일에 있는 ${missing}은(는) 인쇄에 나오지 않습니다. 나머지만 인쇄할까요?`)) return;
+  }
+  // 파일의 좌우 여백이 다르면(예: 철할 자리) 한쪽으로 치우쳐 보이므로 가운데로 맞출지 고르게 한다. 파일의 여백 값은 바꾸지 않는다
+  const setup = parsed.printSetups?.[sheet];
+  if (setup && hasUnevenSideMargins(setup)) {
+    const choice = await askSideMargins(setup, host);
+    if (!choice) return;
+    if (choice === 'center') parsed.printSetups = { ...parsed.printSetups, [sheet]: evenSideMargins(setup) };
   }
   await printPages(buildSheetPrintPages(parsed, sheet, title), title.replace(/\.[^.]+$/, ''), host);
 }

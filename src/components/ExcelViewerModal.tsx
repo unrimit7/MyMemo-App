@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { parseExcelWorkbook, parseExcelWorkbookWithStyles, sheetRowsToMarkdownTable, buildMergeMap, getColumnLabel, borderCss, cellLook, placeImages, type ParsedWorkbook } from '../utils/excelViewer';
 import type { SheetImage } from '../utils/excelMetrics';
-import { printExcelAttachment, printErrorMessage } from '../utils/printAttachment';
+import { printExcelAttachment, printErrorMessage, isPrintDialogOpen } from '../utils/printAttachment';
 import { useFloatingWindow } from './useFloatingWindow';
 import { PageThumbnailSidebar, SheetGridThumb } from './PageThumbnailSidebar';
 
@@ -216,6 +216,7 @@ export const ExcelViewerModal: React.FC<ExcelViewerModalProps> = ({
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (isPrintDialogOpen()) return;
         e.preventDefault();
         e.stopPropagation();
         onClose();

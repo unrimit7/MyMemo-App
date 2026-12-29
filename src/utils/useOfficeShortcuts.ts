@@ -78,6 +78,7 @@ export function useOfficeShortcuts({
 
       // 3. Esc: 셀 편집 / 대화상자 상태 판별
       if (e.key === 'Escape') {
+        if (document.getElementById('mymemo-print-margin')) return;
         // 셀 편집 중이거나 에디터 내부 대화상자가 열려 있는 경우 모달을 닫지 않음
         if (isEditingCellOrDialog && isEditingCellOrDialog()) {
           // 셀 편집이나 대화상자가 자체적으로 Esc를 소화하도록 모달 닫기 중단

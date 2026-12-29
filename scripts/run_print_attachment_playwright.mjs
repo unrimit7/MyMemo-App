@@ -91,6 +91,31 @@ try {
   job = await printed('엑셀_둘째', () => page.keyboard.press('Control+p'));
   assert(job.text.includes('둘째 시트 내용') && !job.text.includes('항목 1'), 'Ctrl+P는 지금 시트를 인쇄');
 
+  console.log('좌우 여백이 다른 파일');
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('양식', { pageSetup: { paperSize: 9, horizontalCentered: true, margins: { left: 1.16, right: 0.4, top: 0.4, bottom: 0.4, header: 0.3, footer: 0.3 } } });
+  ws.getColumn(1).width = 60;
+  ws.getCell('A1').value = '치우친 양식';
+  ws.getCell('A1').border = { top: { style: 'thin' }, bottom: { style: 'thin' }, left: { style: 'thin' }, right: { style: 'thin' } };
+  const uneven = XLSX + Buffer.from(await wb.xlsx.writeBuffer()).toString('base64');
+  await page.evaluate((u) => window.__loadExcelViewer(u, '양식.xlsx', 'p6'), uneven);
+  await page.getByText('치우친 양식').first().waitFor();
+  await page.waitForTimeout(500);
+  const sides = (j) => { const m = j.html.match(/class="view" style="left:([\d.]+)px;top:[\d.]+px;width:([\d.]+)px[^"]*scale\(([\d.]+)\)/); return [+m[1], 793.7 - m[1] - m[2] * m[3]]; };
+  await clickPrint();
+  await page.locator('#mymemo-print-margin').waitFor();
+  if (outDir) { fs.mkdirSync(outDir, { recursive: true }); await page.screenshot({ path: path.join(outDir, '여백_고르기.png') }); }
+  await page.keyboard.press('Escape');
+  await page.locator('#mymemo-print-margin').waitFor({ state: 'detached' });
+  assert(await page.getByText('치우친 양식').first().isVisible(), 'Esc는 여백 창만 닫고 문서는 그대로');
+  job = await printed('여백_가운데', async () => { await clickPrint(); await page.getByText('종이 가운데로').click(); });
+  assert(Math.abs(sides(job)[0] - sides(job)[1]) < 1, `가운데로 고르면 좌우가 같음 (${sides(job).map(Math.round)}px)`);
+  job = await printed('여백_파일', async () => { await clickPrint(); await page.getByText('파일 여백 그대로').click(); });
+  assert(sides(job)[0] - sides(job)[1] > 60, `파일 여백을 고르면 저장된 여백대로 (${sides(job).map(Math.round)}px)`);
+
+  job = await printed('여백_기본', async () => { await clickPrint(); await page.locator('#mymemo-print-margin').waitFor(); await page.keyboard.press('Enter'); });
+  assert(Math.abs(sides(job)[0] - sides(job)[1]) < 1, 'Enter만 누르면 항상 종이 가운데로 (직전에 파일 여백을 골랐어도)');
+
   console.log('메모 카드');
   await page.evaluate((u) => window.__loadInlineCard(u, '표.xlsx', 'att-p2'), book);
   await page.locator('.excel-btn-print').waitFor();
@@ -166,7 +191,12 @@ try {
     const name = path.basename(file).slice(0, 24);
     await page.evaluate(([u, n]) => window.__loadExcelViewer(u, `${n}.xlsx`, n), [XLSX + fs.readFileSync(file).toString('base64'), name]);
     await page.waitForTimeout(1500);
-    job = await printed(name, clickPrint);
+    job = await printed(name, async () => {
+      await clickPrint();
+      await page.waitForTimeout(1500);
+      const center = page.getByText('종이 가운데로');
+      if (await center.isVisible()) await center.click();
+    });
     console.log(`  ${name}: ${job.pages}쪽, 앱 글꼴 사용: ${job.fonts.join(', ') || '없음'}`);
   }
   assert(errors.length === 0, `화면 오류 없음 ${errors.join(' / ')}`);
