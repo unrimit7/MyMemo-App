@@ -425,7 +425,7 @@ export const ExcelViewerModal: React.FC<ExcelViewerModalProps> = ({
         <div
           ref={containerRef}
           className="flex-1 min-w-0 overflow-auto bg-[#f8fafc] p-3 select-text"
-          style={{ fontSize: `${Math.round(13 * zoom)}px`, colorScheme: 'light' }}
+          style={{ fontSize: `${Math.round(13 * zoom)}px`, colorScheme: 'only light' }}
         >
           {filteredRows.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-slate-400 gap-2">

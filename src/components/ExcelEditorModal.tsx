@@ -38,6 +38,7 @@ import { useOfficeShortcuts } from '../utils/useOfficeShortcuts';
 import { printExcelAttachment, printErrorMessage } from '../utils/printAttachment';
 import { saveFileAs } from '../utils/fileSavePicker';
 import { attachExcelTouchGestures } from '../utils/excelTouchGestures';
+import { keepCanvasBackground } from '../utils/canvasBackground';
 import {
   type FileHandleContext,
   checkFileHandleConflict,
@@ -475,7 +476,9 @@ export const ExcelEditorModal: React.FC<ExcelEditorModalProps> = ({
         univerAPIRef.current = univerAPI;
 
         univerAPI.createWorkbook(workbookData);
-        detachTouch = attachExcelTouchGestures(containerRef.current, univer, univerAPI);
+        const stopGestures = attachExcelTouchGestures(containerRef.current, univer, univerAPI);
+        const stopBackground = keepCanvasBackground(containerRef.current);
+        detachTouch = () => { stopGestures(); stopBackground(); };
         // 계산 결과가 파일에 없는 수식(예: openpyxl로 만든 파일의 =SUM(E4:E12))은 Univer가 열 때
         // 다시 계산하지 않아 0('-')으로 보인다. 열자마자 전체 수식을 한 번 계산한다.
         // (수식 계산 결과는 '수정됨' 판정 해시에서 제외되므로 변경으로 잡히지 않음)
@@ -1272,7 +1275,7 @@ export const ExcelEditorModal: React.FC<ExcelEditorModalProps> = ({
           <div
             ref={containerRef}
             className="w-full h-full univer-container"
-            style={{ width: '100%', height: '100%', position: 'relative', colorScheme: 'light' }}
+            style={{ width: '100%', height: '100%', position: 'relative', colorScheme: 'only light' }}
           />
         </div>
         </div>

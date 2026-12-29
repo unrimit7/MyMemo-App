@@ -451,6 +451,11 @@
   background-color: rgba(99, 102, 241, 0.08);
 }
 
+/* 흰 종이 위에 그리는 문서 영역: 휴대폰 브라우저의 '웹페이지 어둡게' 강제 적용에서 제외한다 */
+.excel-inline-grid {
+  color-scheme: only light;
+}
+
 /* 엑셀 편집기: 선택 칸 모서리에 놓이는 1px짜리 숨은 입력칸이 손가락 터치를 가로채지 않게 한다 (포커스는 코드로만 잡음) */
 .univer-container [id^="univer-doc-selection-container"] {
   pointer-events: none;
