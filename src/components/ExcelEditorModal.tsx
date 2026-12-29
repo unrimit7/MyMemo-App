@@ -666,6 +666,12 @@ export const ExcelEditorModal: React.FC<ExcelEditorModalProps> = ({
     };
   }, [isOpen, data, title]);
 
+  // Enter를 누르지 않고 입력 중인 칸이 있으면 먼저 확정한다 (저장·다운로드에서 방금 입력한 내용이 빠지지 않도록)
+  const commitCellEdit = async () => {
+    const wb = univerAPIRef.current?.getActiveWorkbook?.();
+    if (wb?.isCellEditing?.()) await wb.endEditingAsync(true);
+  };
+
   // 실제 저장 실행 함수
   // 반환값: 저장 성공 여부 (실패/취소 시 false → '저장하고 닫기'가 창을 닫지 않도록)
   const executeSave = async (): Promise<boolean> => {
@@ -673,6 +679,7 @@ export const ExcelEditorModal: React.FC<ExcelEditorModalProps> = ({
 
     try {
       setIsSaving(true);
+      await commitCellEdit();
       const activeWb = univerAPIRef.current.getActiveWorkbook();
       if (!activeWb) throw new Error('활성 워크북을 찾을 수 없습니다.');
 
@@ -753,6 +760,7 @@ export const ExcelEditorModal: React.FC<ExcelEditorModalProps> = ({
 
   // 저장 버튼 클릭 (미보존 요소 감지 시 경고 다이얼로그 띄움, 1회 승인 시 세션 유지)
   const handleSave = async (): Promise<boolean> => {
+    await commitCellEdit();
     if (lossReport && lossReport.unsupportedList.length > 0) {
       let list = [...lossReport.unsupportedList];
       let reason: string | null = null;
@@ -772,6 +780,10 @@ export const ExcelEditorModal: React.FC<ExcelEditorModalProps> = ({
         }
         if (!reason) list = list.filter((item) => !item.startsWith('차트'));
       }
+      // 셀 위에 놓인 일반 그림(로고 등)은 ExcelJS 저장에서 그대로 보존되므로 경고하지 않는다
+      if (engine === 'exceljs' && format === 'xlsx' && !lossReport.hasUnpreservedDrawings) {
+        list = list.filter((item) => !item.startsWith('삽입된 이미지'));
+      }
       const notConfirmed = list.filter((item) => !confirmedLossRef.current.has(item + (reason || '')));
       if (notConfirmed.length > 0) {
         setPendingLossList(list);
@@ -787,6 +799,7 @@ export const ExcelEditorModal: React.FC<ExcelEditorModalProps> = ({
   const handleDownload = async () => {
     if (!univerAPIRef.current) return;
     try {
+      await commitCellEdit();
       const activeWb = univerAPIRef.current.getActiveWorkbook();
       if (!activeWb) return;
 
@@ -810,6 +823,7 @@ export const ExcelEditorModal: React.FC<ExcelEditorModalProps> = ({
   const handleSaveAs = async () => {
     if (!univerAPIRef.current) return;
     try {
+      await commitCellEdit();
       const activeWb = univerAPIRef.current.getActiveWorkbook();
       if (!activeWb) return;
 

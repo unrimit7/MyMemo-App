@@ -3,6 +3,7 @@ import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
 import { dataUrlToUniverWorkbook, snapshotDrawings, univerSnapshotToDataUrl, DRAWING_RESOURCE } from '../src/utils/univerAdapter';
 import { parseExcelWorkbookWithStyles, renderExcelTableHtml } from '../src/utils/excelViewer';
+import { detectExcelUnsupportedFeatures } from '../src/utils/excelLossDetector';
 import { colWidthToPx, maxDigitWidth, pxToColWidth } from '../src/utils/excelMetrics';
 
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
@@ -129,5 +130,17 @@ describe('엑셀·한셀과 같은 모양으로 표시', () => {
     expect(tableBodyHtml).toContain('<img src="data:image/png;base64,');
     expect(tableBodyHtml).toContain('border-top: none');
     expect(totalRows).toBe(5);
+  });
+});
+
+describe('저장 전 손실 경고', () => {
+  it('셀 위의 일반 그림은 보존 대상, 도형이 섞이면 손실 대상으로 구분한다', async () => {
+    const src = await hancellLikeForm();
+    expect((await detectExcelUnsupportedFeatures(src)).hasUnpreservedDrawings).toBe(false);
+    const zip = await JSZip.loadAsync(src.split(',')[1], { base64: true });
+    const xml = await zip.file('xl/drawings/drawing1.xml')!.async('string');
+    zip.file('xl/drawings/drawing1.xml', xml.replace('</xdr:wsDr>', '<xdr:twoCellAnchor><xdr:sp></xdr:sp></xdr:twoCellAnchor></xdr:wsDr>'));
+    const withShape = XLSX_PREFIX + (await zip.generateAsync({ type: 'base64' }));
+    expect((await detectExcelUnsupportedFeatures(withShape)).hasUnpreservedDrawings).toBe(true);
   });
 });

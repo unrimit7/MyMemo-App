@@ -4,6 +4,8 @@ export interface UnsupportedFeatureReport {
   hasCharts: boolean;
   hasPivotTables: boolean;
   hasImagesOrDrawings: boolean;
+  /** 도형·그림 묶음·머리글 그림처럼 ExcelJS 저장에서 사라지는 것이 있는지 (셀 위에 놓인 일반 그림은 보존됨) */
+  hasUnpreservedDrawings: boolean;
   hasVbaMacro: boolean;
   hasSparklines: boolean;
   unsupportedList: string[];
@@ -32,6 +34,7 @@ export async function detectExcelUnsupportedFeatures(
     hasCharts: false,
     hasPivotTables: false,
     hasImagesOrDrawings: false,
+    hasUnpreservedDrawings: false,
     hasVbaMacro: false,
     hasSparklines: false,
     unsupportedList: [],
@@ -69,6 +72,17 @@ export async function detectExcelUnsupportedFeatures(
         result.hasSparklines = true;
       }
     });
+
+    for (const dp of drawingXmlPaths) {
+      const xml = await zip.file(dp)!.async('string');
+      if (/<(?:\w+:)?(?:sp|cxnSp|grpSp|absoluteAnchor)[\s>]/.test(xml)) result.hasUnpreservedDrawings = true;
+    }
+    for (const name of Object.keys(zip.files)) {
+      // 머리글·바닥글 그림은 VML 그리기에 연결돼 있다
+      if (/^xl\/drawings\/_rels\/vmldrawing.*\.rels$/i.test(name) && (await zip.file(name)!.async('string')).includes('media/')) {
+        result.hasUnpreservedDrawings = true;
+      }
+    }
 
     // 3-1. 그리기 파일이 차트만 담고 있으면 '이미지/도형'으로 보지 않는다. 도형(sp)·그림(pic)·연결선(cxnSp)이 있을 때만.
     if (!result.hasImagesOrDrawings) {

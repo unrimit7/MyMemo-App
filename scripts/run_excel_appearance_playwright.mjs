@@ -93,6 +93,28 @@ try {
   const image = saved.worksheets[0].getImages()[0];
   assert(image?.range.tl.nativeCol === after.from.column, '저장 파일의 그림도 새 위치');
 
+  // Enter를 누르지 않고 바로 저장 버튼을 눌러도 입력 중이던 내용이 저장된다 (그림이 있어도 경고 창 없이)
+  for (const how of ['저장 버튼', 'Ctrl+S']) {
+    await page.evaluate((u) => { window.__SAVED_EXCEL__ = undefined; return window.__loadExcel(u, '양식.xlsx', 'look4'); }, url);
+    await page.waitForFunction(() => window.__excelIsReady?.(), null, { timeout: 20000 });
+    await page.waitForTimeout(2000);
+    const text = `입력 중 ${how}`;
+    await page.mouse.click(canvas.x + (46 + 35 * 3) * before.zoom, canvas.y + (26 + 30) * before.zoom);
+    await page.waitForTimeout(300);
+    await page.keyboard.press('F2');
+    await page.waitForTimeout(500);
+    await page.keyboard.press('Control+A');
+    await page.keyboard.type(text);
+    await page.waitForTimeout(300);
+    if (how === 'Ctrl+S') await page.keyboard.press('Control+s');
+    else await page.getByText('저장 및 반영').click();
+    await page.waitForFunction(() => window.__SAVED_EXCEL__, null, { timeout: 8000 });
+    const typed = new ExcelJS.Workbook();
+    await typed.xlsx.load(Buffer.from((await page.evaluate(() => window.__SAVED_EXCEL__)).split(',')[1], 'base64'));
+    assert(typed.worksheets[0].getCell('A1').value === text, `Enter 없이 ${how}: 입력한 내용이 저장됨`);
+    assert(typed.worksheets[0].getImages().length === 1, `Enter 없이 ${how}: 그림도 남아 있음`);
+  }
+
   await page.evaluate((u) => window.__loadExcelViewer(u, '양식.xlsx', 'look2'), url);
   await page.waitForSelector('.excel-filler');
   await page.waitForTimeout(300);
