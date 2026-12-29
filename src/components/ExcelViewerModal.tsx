@@ -11,7 +11,8 @@ import {
   ZoomIn, 
   ZoomOut 
 } from 'lucide-react';
-import { parseExcelWorkbook, parseExcelWorkbookWithStyles, sheetRowsToMarkdownTable, buildMergeMap, getColumnLabel, borderCss, type ParsedWorkbook } from '../utils/excelViewer';
+import { parseExcelWorkbook, parseExcelWorkbookWithStyles, sheetRowsToMarkdownTable, buildMergeMap, getColumnLabel, borderCss, cellLook, placeImages, type ParsedWorkbook } from '../utils/excelViewer';
+import type { SheetImage } from '../utils/excelMetrics';
 import { useFloatingWindow } from './useFloatingWindow';
 import { PageThumbnailSidebar, SheetGridThumb } from './PageThumbnailSidebar';
 
@@ -92,6 +93,7 @@ export const ExcelViewerModal: React.FC<ExcelViewerModalProps> = ({
   const hiddenColSet = useMemo(() => new Set(workbook?.hiddenCols?.[activeSheetName] || []), [workbook, activeSheetName]);
   const sheetColWidths = workbook?.colWidths?.[activeSheetName] || [];
   const sheetRowHeights = workbook?.rowHeights?.[activeSheetName] || [];
+  const layout = workbook?.layouts?.[activeSheetName];
   const visibleSpan = (start: number, span: number, hidden: Set<number>) => {
     let n = 0;
     for (let i = start; i < start + span; i++) if (!hidden.has(i)) n++;
@@ -102,6 +104,11 @@ export const ExcelViewerModal: React.FC<ExcelViewerModalProps> = ({
   const mergeMap = useMemo(() => {
     return buildMergeMap(activeMerges);
   }, [activeMerges]);
+
+  const imagesAt = useMemo(
+    () => (workbook ? placeImages(workbook, activeSheetName, mergeMap) : new Map()),
+    [workbook, activeSheetName, mergeMap]
+  );
 
   // 최대 열 수 계산
   const colCount = useMemo(() => {
@@ -382,7 +389,7 @@ export const ExcelViewerModal: React.FC<ExcelViewerModalProps> = ({
               </p>
             </div>
           ) : (
-            <div className="inline-block min-w-full align-middle border border-[#cbd5e1] rounded-lg overflow-hidden bg-white shadow-sm">
+            <div className="inline-block min-w-full align-middle border border-[#cbd5e1] rounded-lg overflow-hidden bg-white shadow-sm" style={{ zoom }}>
               <table className="min-w-full border-collapse text-left font-sans bg-white">
                 {/* 상단 열 헤더 (A, B, C...) */}
                 <thead className="bg-[#f1f5f9] sticky top-0 z-20 border-b border-[#cbd5e1] shadow-xs">
@@ -393,25 +400,27 @@ export const ExcelViewerModal: React.FC<ExcelViewerModalProps> = ({
                     {Array.from({ length: colCount }).map((_, cIdx) => hiddenColSet.has(cIdx) ? null : (
                       <th
                         key={cIdx}
-                        className="px-3 py-2 text-[11px] font-mono font-semibold text-[#334155] border-r border-[#cbd5e1] bg-[#f1f5f9] min-w-[90px] text-center select-none"
-                        style={sheetColWidths[cIdx] ? { width: sheetColWidths[cIdx], minWidth: sheetColWidths[cIdx] } : undefined}
+                        className={`${layout ? 'px-0' : 'px-3 min-w-[90px]'} py-2 text-[11px] font-mono font-semibold text-[#334155] border-r border-[#cbd5e1] bg-[#f1f5f9] text-center select-none`}
+                        style={layout ? { width: sheetColWidths[cIdx] ?? layout.defaultColPx, minWidth: sheetColWidths[cIdx] ?? layout.defaultColPx, maxWidth: sheetColWidths[cIdx] ?? layout.defaultColPx } : undefined}
                       >
                         {getColumnLabel(cIdx)}
                       </th>
                     ))}
+                    {/* 원본 열 너비를 지키고 남는 폭은 이 빈 열이 채운다 */}
+                    {layout && <th className="excel-filler p-0" />}
                   </tr>
                 </thead>
 
                 {/* 행 및 셀 데이터 */}
-                <tbody className="divide-y divide-[#e2e8f0] font-sans">
+                <tbody className={layout ? 'font-sans' : 'divide-y divide-[#e2e8f0] font-sans'}>
                   {filteredRows.slice(0, rowLimit).map(({ row, originalIndex }) => (
                     <tr
                       key={originalIndex}
-                      className="hover:bg-[#ecfdf5] transition-colors group border-b border-[#e2e8f0]"
-                      style={sheetRowHeights[originalIndex] ? { height: sheetRowHeights[originalIndex] } : undefined}
+                      className={`hover:bg-[#ecfdf5] transition-colors group ${layout ? '' : 'border-b border-[#e2e8f0]'}`}
+                      style={layout ? { height: sheetRowHeights[originalIndex] ?? layout.defaultRowPx } : undefined}
                     >
                       {/* 행 번호 (1, 2, 3...) */}
-                      <td className="px-2 py-1.5 text-center text-[11px] font-mono font-semibold text-[#64748b] bg-[#f8fafc] border-r border-[#cbd5e1] sticky left-0 z-10 select-none group-hover:text-emerald-700">
+                      <td className={`px-2 ${layout ? 'py-0' : 'py-1.5'} text-center text-[11px] font-mono font-semibold text-[#64748b] bg-[#f8fafc] border-r border-[#cbd5e1] sticky left-0 z-10 select-none group-hover:text-emerald-700`}>
                         {originalIndex + 1}
                       </td>
 
@@ -439,7 +448,7 @@ export const ExcelViewerModal: React.FC<ExcelViewerModalProps> = ({
                         // 테마 독립 스타일: 기본 바탕 흰색, 기본 글자 검정(rgb(0,0,0)), 원본 색상/서식 보존
                         const effectiveBg = isMatch
                           ? '#fef08a'
-                          : cellVisual?.bgColor || (isMerged ? '#f8fafc' : '#ffffff');
+                          : cellVisual?.bgColor || (isMerged && !layout ? '#f8fafc' : '#ffffff');
                         const effectiveColor = isMatch
                           ? '#78350f'
                           : cellVisual?.isFormulaFallback
@@ -460,6 +469,11 @@ export const ExcelViewerModal: React.FC<ExcelViewerModalProps> = ({
                             }
                           : { borderRight: `1px solid ${borderColor}`, borderBottom: `1px solid ${borderColor}` };
 
+                        const look = layout
+                          ? cellLook(workbook?.cellStyles?.[activeSheetName], layout, originalIndex, cIdx, mergeInfo?.rowSpan, mergeInfo?.colSpan)
+                          : undefined;
+                        const pics = isSearching ? undefined : imagesAt.get(`${originalIndex},${cIdx}`);
+
                         return (
                           <td
                             key={cIdx}
@@ -470,9 +484,10 @@ export const ExcelViewerModal: React.FC<ExcelViewerModalProps> = ({
                               color: effectiveColor,
                               fontWeight: isBold ? 700 : 400,
                               textAlign: align,
-                              ...borderStyle,
+                              ...(look ? { ...look, fontStyle: cellVisual?.italic ? 'italic' : 'normal', maxWidth: colSpan > 1 ? 'none' : 0 } : borderStyle),
+                              ...(pics ? { position: 'relative' as const } : {}),
                             }}
-                            className="px-3 py-1.5 text-xs break-words whitespace-pre-wrap max-w-sm leading-relaxed"
+                            className={look ? 'break-words' : 'px-3 py-1.5 text-xs break-words whitespace-pre-wrap max-w-sm leading-relaxed'}
                           >
                             {cellVisual?.richTextRuns && cellVisual.richTextRuns.length > 0 ? (
                               cellVisual.richTextRuns.map((run, rIdx) => (
@@ -488,11 +503,22 @@ export const ExcelViewerModal: React.FC<ExcelViewerModalProps> = ({
                                 </span>
                               ))
                             ) : (
-                              cellVisual?.formattedText !== undefined ? cellVisual.formattedText : cellStr
+                              <span style={look?.whiteSpace === 'pre' ? { position: 'relative', zIndex: 1 } : undefined}>
+                                {cellVisual?.formattedText !== undefined ? cellVisual.formattedText : cellStr}
+                              </span>
                             )}
+                            {pics?.map(({ image, left, top }: { image: SheetImage; left: number; top: number }) => (
+                              <img
+                                key={image.id}
+                                src={image.dataUrl}
+                                alt=""
+                                style={{ position: 'absolute', left, top, width: image.width, height: image.height, maxWidth: 'none', zIndex: 5, pointerEvents: 'none' }}
+                              />
+                            ))}
                           </td>
                         );
                       })}
+                      {layout && <td className="excel-filler p-0" />}
                     </tr>
                   ))}
                 </tbody>

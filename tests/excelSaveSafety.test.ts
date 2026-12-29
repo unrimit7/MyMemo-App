@@ -210,7 +210,7 @@ describe('Excel 저장 안전성 및 무결성 검증 테스트 (무음 손실 �
       expect(ows.getCell(a).border?.top?.style).toBeUndefined();
     }
     expect(Math.round(ows.getRow(1).height || 0)).toBe(45);
-    expect(Math.round(ows.getColumn(3).width || 0)).toBe(24);
+    expect((ows.getColumn(3).width || 0) * 7).toBeCloseTo(200, 0); // Calibri 11 기준 너비 1 = 7px
   });
 
   it('11. 내용 범위 밖의 보이지 않는 빈 셀(글꼴만)은 지우고, 테두리·배경색 있는 빈 셀은 남긴다', async () => {

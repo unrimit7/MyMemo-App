@@ -1,5 +1,19 @@
 @import "tailwindcss";
 
+/* 엑셀·오피스 문서에서 자주 쓰는 나눔고딕: PC에 설치돼 있지 않아도 앱에 든 글꼴로 표시 */
+@font-face {
+  font-family: '나눔고딕';
+  src: local('NanumGothic'), local('나눔고딕'), url('/rhwp/fonts/NanumGothic-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: '나눔고딕';
+  src: local('NanumGothicBold'), local('나눔고딕 Bold'), url('/rhwp/fonts/NanumGothic-Bold.woff2') format('woff2');
+  font-weight: 700;
+  font-display: swap;
+}
+
 :root {
   color-scheme: dark;
   --scrollbar-thumb: #334155;

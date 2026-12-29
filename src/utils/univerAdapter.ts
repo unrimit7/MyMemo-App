@@ -2,6 +2,9 @@ import * as XLSX from 'xlsx';
 import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
 import { restoreChartsFromOriginal } from './excelChartRestore';
+import {
+  applySheetImages, autoRowPx, colWidthToPx, localizeNumFmt, pxToColWidth, pxToRowHeight, readSheetImages, rowHeightToPx, sheetMetrics, workbookDigitWidth,
+} from './excelMetrics';
 import type { IWorkbookData, IWorksheetData, ICellData, IRange, IStyleData } from '@univerjs/core';
 import { LocaleType, HorizontalAlign, VerticalAlign, WrapStrategy } from '@univerjs/core';
 
@@ -72,6 +75,17 @@ function univerBorderToExcel(bd: any): any {
     out[e] = { style: BORDER_STYLE_NAMES[v.s], color: { argb: hexToArgb(v.cl?.rgb) || 'FF000000' } };
   }
   return out;
+}
+
+/** 편집기의 상하좌우 테두리가 원본과 다를 때만 덮어쓴다 (대각선 등 나머지는 유지) */
+function applyCellBorder(excelCell: ExcelJS.Cell, cell: ICellData, styles: IWorkbookData['styles']): void {
+  const style = typeof cell.s === 'string' ? styles[cell.s] : cell.s;
+  const newBd = (style as any)?.bd;
+  if (borderSignature(excelBorderToUniver(excelCell.border)) === borderSignature(newBd)) return;
+  // 같은 서식을 쓰는 셀들이 style 객체를 공유하므로 이 셀만의 복사본에 쓴다
+  const own = JSON.parse(JSON.stringify(excelCell.style || {}));
+  const { top: _t, bottom: _b, left: _l, right: _r, ...keep } = own.border || {};
+  excelCell.style = { ...own, border: { ...keep, ...univerBorderToExcel(newBd) } };
 }
 
 // CSS Hex(#RRGGBB) 문자열을 ExcelJS용 ARGB(FFRRGGBB)로 변환
@@ -146,6 +160,26 @@ export function compactTrailingEmptyRows(xml: string, minRows = 1000): string {
     }
   }
   return result;
+}
+
+/** 통합 문서 기본 글꼴의 숫자 폭 (열 너비 계산 기준) */
+export async function readDigitWidth(bytes: Uint8Array): Promise<number> {
+  const zip = await JSZip.loadAsync(bytes);
+  return workbookDigitWidth(await zip.file('xl/styles.xml')?.async('string'));
+}
+
+/** Univer 그림 플러그인이 통합 문서 스냅샷에 자기 데이터를 넣는 이름 */
+export const DRAWING_RESOURCE = 'SHEET_DRAWING_PLUGIN';
+
+/** 스냅샷에 든 시트별 그림 목록 (그림 데이터가 아예 없으면 undefined) */
+export function snapshotDrawings(snapshot: IWorkbookData): Record<string, { data?: Record<string, any> }> | undefined {
+  const raw = snapshot.resources?.find((x) => x.name === DRAWING_RESOURCE)?.data;
+  if (!raw) return undefined;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
 }
 
 function colLettersToIndex(letters: string): number {
@@ -378,6 +412,16 @@ export async function normalizeHancellXlsx(bytesOrDataUrl: Uint8Array | string):
 
         // 데이터 뒤에 붙은 대량의 빈 행 압축 (한셀에서 '나머지 행 숨기기' 시 1,048,576개 행이 기록되어 멈춤)
         if (/^xl\/worksheets\/sheet\d+\.xml$/.test(filename)) {
+          // 한셀은 기본 높이와 같은 행에 높이 값 없이 customHeight만 적는다. ExcelJS가 이 표시를 버리므로 값을 채운다
+          const defaultHt = content.match(/<sheetFormatPr\b[^>]*\sdefaultRowHeight="([\d.]+)"/)?.[1];
+          if (defaultHt) {
+            const filled = content.replace(/<row\b(?![^>]*\sht=)(?=[^>]*\scustomHeight="(?:1|true)")/g, `<row ht="${defaultHt}"`);
+            if (filled !== content) {
+              content = filled;
+              mod = true;
+            }
+          }
+
           const compacted = compactTrailingEmptyRows(content);
           if (compacted !== content) {
             content = compacted;
@@ -425,6 +469,10 @@ export async function dataUrlToUniverWorkbook(
     const bytes = await normalizeHancellXlsx(rawBytes);
     const excelWb = new ExcelJS.Workbook();
     await excelWb.xlsx.load(bytes as any);
+    const mdw = await readDigitWidth(bytes);
+    // 이 스냅샷의 열 너비·행 높이가 excelMetrics 규칙으로 계산됐다는 표시 (이전 버전의 임시본과 구분)
+    workbookData.custom = { excelMetrics: 1 };
+    const drawingResource: Record<string, { data: Record<string, any>; order: string[] }> = {};
 
     let styleCounter = 1;
     const styleCache = new Map<string, string>(); // JSON.stringify(style) -> styleId
@@ -432,9 +480,10 @@ export async function dataUrlToUniverWorkbook(
     excelWb.eachSheet((worksheet, sheetIndex) => {
       const sheetId = `sheet_${sheetIndex}`;
       const sheetName = worksheet.name || `Sheet${sheetIndex}`;
+      const metrics = sheetMetrics(worksheet, mdw);
 
       const cellData: Record<number, Record<number, ICellData>> = {};
-      const rowData: Record<number, { h?: number; hd?: number }> = {};
+      const rowData: Record<number, { h?: number; hd?: number; ah?: number; ia?: number }> = {};
       const columnData: Record<number, { w?: number; hd?: number }> = {};
       const mergeData: IRange[] = [];
 
@@ -444,9 +493,7 @@ export async function dataUrlToUniverWorkbook(
       // 1. 열 너비(Column Widths) 복원
       worksheet.columns?.forEach((col, cIdx) => {
         if (col && col.width) {
-          // 엑셀 width 단위를 픽셀로 변환 (약 width * 8 + 5)
-          const pxWidth = Math.round(col.width * 8 + 5);
-          columnData[cIdx] = { w: Math.max(10, pxWidth) };
+          columnData[cIdx] = { w: Math.max(1, colWidthToPx(col.width, mdw)) };
         }
         // 숨긴 열은 편집기에서도 숨긴다 (K2)
         if (col && col.hidden) {
@@ -458,8 +505,15 @@ export async function dataUrlToUniverWorkbook(
       worksheet.eachRow({ includeEmpty: true }, (row, rowNumber) => {
         const rIdx = rowNumber - 1; // 0-based
         if (row.height) {
-          // 엑셀 pt 단위를 픽셀로 변환 (pt * 1.33)
-          rowData[rIdx] = { h: Math.round(row.height * 1.33) };
+          rowData[rIdx] = { h: rowHeightToPx(row.height) };
+        } else {
+          let maxFont = 0;
+          row.eachCell((cell) => {
+            if (!cell.isMerged || cell.master === cell) maxFont = Math.max(maxFont, cell.font?.size || 0);
+          });
+          const auto = autoRowPx(maxFont, metrics.defaultRowPx);
+          // ah/ia는 '자동 높이'라서 저장할 때 사용자가 정한 높이(h)로 취급되지 않는다
+          if (auto > metrics.defaultRowPx) rowData[rIdx] = { ah: auto, ia: 1 };
         }
         // 숨긴 행은 편집기에서도 숨긴다 (K2)
         if (row.hidden) {
@@ -584,7 +638,7 @@ export async function dataUrlToUniverWorkbook(
 
           // 숫자 서식 (Number Format)
           if (cell.numFmt && cell.numFmt !== 'General') {
-            styleObj.n = { pattern: cell.numFmt };
+            styleObj.n = { pattern: localizeNumFmt(cell.numFmt)! };
             hasStyle = true;
           }
 
@@ -638,6 +692,24 @@ export async function dataUrlToUniverWorkbook(
         ySplit = views[0].ySplit || 0;
       }
 
+      const images = readSheetImages(excelWb, worksheet, metrics);
+      if (images.length > 0) {
+        drawingResource[sheetId] = {
+          data: Object.fromEntries(images.map((im) => [im.id, {
+            unitId: workbookData.id,
+            subUnitId: sheetId,
+            drawingId: im.id,
+            drawingType: 0, // DrawingTypeEnum.DRAWING_IMAGE
+            imageSourceType: 'BASE64',
+            source: im.dataUrl,
+            transform: { left: im.left, top: im.top, width: im.width, height: im.height, angle: 0 },
+            sheetTransform: { from: im.from, to: im.to, angle: 0 },
+            axisAlignSheetTransform: { from: im.from, to: im.to, angle: 0 },
+          }])),
+          order: images.map((im) => im.id),
+        };
+      }
+
       // Univer IFreeze 규격: startRow/startColumn은 고정 분할선 이후의 스크롤 시작 행/열 (0-based)
       const startRow = ySplit > 0 ? ySplit : -1;
       const startColumn = xSplit > 0 ? xSplit : -1;
@@ -650,18 +722,19 @@ export async function dataUrlToUniverWorkbook(
         freeze: { xSplit, ySplit, startRow, startColumn },
         rowCount: Math.max(1000, maxRow + 100),
         columnCount: Math.max(52, maxCol + 20),
-        zoomRatio: 1,
+        // 파일에 저장된 화면 배율과 격자선 표시 여부를 따른다
+        zoomRatio: Math.min(4, Math.max(0.1, ((views[0] as any)?.zoomScale || 100) / 100)),
         scrollTop: 0,
         scrollLeft: 0,
-        defaultColumnWidth: 88,
-        defaultRowHeight: 24,
+        defaultColumnWidth: metrics.defaultColPx,
+        defaultRowHeight: metrics.defaultRowPx,
         mergeData,
         cellData,
         rowData,
         columnData,
         rowHeader: { width: 46 },
         columnHeader: { height: 26 },
-        showGridlines: 1,
+        showGridlines: views[0]?.showGridLines === false ? 0 : 1,
         rightToLeft: 0,
       };
 
@@ -671,6 +744,9 @@ export async function dataUrlToUniverWorkbook(
 
     if (workbookData.sheetOrder.length === 0) {
       throw new Error('시트가 없습니다.');
+    }
+    if (Object.keys(drawingResource).length > 0) {
+      workbookData.resources = [{ name: DRAWING_RESOURCE, data: JSON.stringify(drawingResource) }];
     }
   } catch (err) {
     console.warn('ExcelJS 파싱 실패, SheetJS 호환 모드로 대체 시도합니다:', err);
@@ -1741,6 +1817,12 @@ export async function univerSnapshotToDataUrl(
       ? snapshot.sheetOrder
       : Object.keys(snapshot.sheets || {});
     const styles = snapshot.styles || {};
+    const mdw = origNormalizedBytes ? await readDigitWidth(origNormalizedBytes) : 7;
+    // 예전 규칙(너비*8+5, 기본 88x24px)으로 만든 임시본을 복구해 저장할 때는 그 규칙으로 비교해야 크기가 바뀌지 않는다
+    const legacySizes = !(snapshot.custom as any)?.excelMetrics;
+    const widthToPx = (w: number) => (legacySizes ? Math.round(w * 8 + 5) : colWidthToPx(w, mdw));
+    const pxToWidth = (px: number) => (legacySizes ? Math.max(1, Math.round(((px - 5) / 8) * 100) / 100) : pxToColWidth(px, mdw));
+    const drawings = snapshotDrawings(snapshot);
 
     if (!isLoadedFromOriginal) {
       // 원본 파일이 없는 신규 생성 시 빈 워크북에 시트 추가
@@ -1808,6 +1890,11 @@ export async function univerSnapshotToDataUrl(
       const ws = (uSheet as any)._matchedWs || wb.getWorksheet(sheetName) || wb.worksheets[sIdx] || wb.addWorksheet(sheetName);
       const sheetFileName = `xl/worksheets/sheet${sIdx + 1}.xml`;
       const modifiedRows = new Set<number>();
+      const metrics = sheetMetrics(ws, mdw);
+      const defaultColPx = legacySizes ? 88 : metrics.defaultColPx;
+      const defaultRowPx = legacySizes ? 24 : metrics.defaultRowPx;
+      // 그림 비교 기준은 행·열을 바꾸기 전의 원본 위치
+      const originalImages = readSheetImages(wb, ws, metrics);
       modifiedRowsBySheet.set(sheetFileName, modifiedRows);
 
       // 0-0. 기존 병합을 먼저 모두 해제하여 각 셀이 독립적인 상태로 연산 및 데이터를 쓸 수 있도록 준비
@@ -1885,17 +1972,17 @@ export async function univerSnapshotToDataUrl(
           if (colInfo && colInfo.w) {
             const col = ws.getColumn(cIdx + 1);
             if (isLoadedFromOriginal && col.width !== undefined) {
-              const initPx = Math.round(col.width * 8 + 5);
+              const initPx = widthToPx(col.width);
               if (Math.abs(colInfo.w - initPx) > 2) {
-                col.width = Math.max(1, Math.round(((colInfo.w - 5) / 8) * 100) / 100);
+                col.width = pxToWidth(colInfo.w);
               }
             } else if (isLoadedFromOriginal && col.width === undefined) {
-              // 원본에 너비가 없던 열(기본 너비): 편집기 기본값(88px)과 다르면 사용자가 바꾼 것
-              if (Math.abs(colInfo.w - 88) > 2) {
-                col.width = Math.max(1, Math.round(((colInfo.w - 5) / 8) * 100) / 100);
+              // 원본에 너비가 없던 열(기본 너비): 편집기 기본값과 다르면 사용자가 바꾼 것
+              if (Math.abs(colInfo.w - defaultColPx) > 2) {
+                col.width = pxToWidth(colInfo.w);
               }
             } else if (!isLoadedFromOriginal) {
-              col.width = Math.max(1, Math.round(((colInfo.w - 5) / 8) * 100) / 100);
+              col.width = pxToWidth(colInfo.w);
             }
           }
         });
@@ -1916,19 +2003,19 @@ export async function univerSnapshotToDataUrl(
         if (uSheet.rowData && uSheet.rowData[r] && uSheet.rowData[r].h) {
           const origH = row.height;
           if (isLoadedFromOriginal && origH !== undefined) {
-            const initPxH = Math.round(origH * 1.33);
+            const initPxH = rowHeightToPx(origH);
             if (Math.abs(uSheet.rowData[r].h - initPxH) > 2) {
-              row.height = Math.round((uSheet.rowData[r].h / 1.33) * 100) / 100;
+              row.height = pxToRowHeight(uSheet.rowData[r].h);
               modifiedRows.add(rowNum);
             }
           } else if (isLoadedFromOriginal && origH === undefined) {
-            // 원본에 높이가 없던 행(기본 높이): 편집기 기본값(24px)과 다르면 사용자가 바꾼 것
-            if (Math.abs(uSheet.rowData[r].h - 24) > 2) {
-              row.height = Math.round((uSheet.rowData[r].h / 1.33) * 100) / 100;
+            // 원본에 높이가 없던 행(기본 높이): 편집기 기본값과 다르면 사용자가 바꾼 것
+            if (Math.abs(uSheet.rowData[r].h - defaultRowPx) > 2) {
+              row.height = pxToRowHeight(uSheet.rowData[r].h);
               modifiedRows.add(rowNum);
             }
           } else if (!isLoadedFromOriginal) {
-            row.height = Math.round(uSheet.rowData[r].h / 1.33);
+            row.height = pxToRowHeight(uSheet.rowData[r].h);
             modifiedRows.add(rowNum);
           }
         }
@@ -1939,8 +2026,10 @@ export async function univerSnapshotToDataUrl(
           const cell = rowObj[c];
           if (!cell) continue;
 
-          // Univer 현재 병합 목록의 슬레이브 위치인 셀은 마스터의 영역이므로 쓰기 건너뜀
+          // Univer 현재 병합 목록의 슬레이브 위치인 셀은 마스터의 영역이므로 값은 쓰지 않는다.
+          // 단, 병합 칸의 오른쪽·아래 바깥 테두리는 슬레이브 셀에 들어 있으므로 테두리만 반영한다
           if (currentSlaveCells.has(`${r},${c}`)) {
+            applyCellBorder(ws.getCell(rowNum, c + 1), cell, styles);
             continue;
           }
 
@@ -2076,30 +2165,14 @@ export async function univerSnapshotToDataUrl(
               if (styleObj.n?.pattern) {
                 // 원본에 표시 형식이 없었던(General) 수식 셀은 Univer 수식 엔진이 참조 셀로부터 유추한 임의의 서식을 덮어쓰지 않음
                 const isFormulaWithoutOrigFmt = isLoadedFromOriginal && (!excelCell.numFmt || excelCell.numFmt === 'General') && (cell.f || !excelCell.value);
-                if (!isFormulaWithoutOrigFmt && excelCell.numFmt !== styleObj.n.pattern) {
+                if (!isFormulaWithoutOrigFmt && localizeNumFmt(excelCell.numFmt) !== styleObj.n.pattern) {
                   excelCell.numFmt = styleObj.n.pattern;
                 }
               }
             }
           }
 
-          // 테두리: 편집기의 상하좌우 테두리가 원본과 다를 때만 덮어씁 (대각선 등 나머지는 유지)
-          {
-            const styleForBd = cell.s
-              ? (typeof cell.s === 'string' ? styles[cell.s] : (cell.s as IStyleData))
-              : undefined;
-            const newBd = (styleForBd as any)?.bd;
-            const curBdSig = borderSignature(excelBorderToUniver(excelCell.border));
-            const newBdSig = borderSignature(newBd);
-            if (curBdSig !== newBdSig) {
-              const keep: any = { ...(excelCell.border || {}) };
-              delete keep.top;
-              delete keep.bottom;
-              delete keep.left;
-              delete keep.right;
-              excelCell.border = { ...keep, ...univerBorderToExcel(newBd) };
-            }
-          }
+          applyCellBorder(excelCell, cell, styles);
         }
       }
 
@@ -2107,17 +2180,22 @@ export async function univerSnapshotToDataUrl(
       if (uSheet.mergeData && Array.isArray(uSheet.mergeData)) {
         uSheet.mergeData.forEach((m) => {
           try {
-            ws.mergeCells(m.startRow + 1, m.startColumn + 1, m.endRow + 1, m.endColumn + 1);
+            // mergeCells는 첫 셀의 서식을 나머지에 덮어써 병합 칸의 바깥 테두리를 없앤다
+            (ws as any).mergeCellsWithoutStyle(m.startRow + 1, m.startColumn + 1, m.endRow + 1, m.endColumn + 1);
           } catch (mergeErr) {
             console.warn('셀 병합 적용 오류 (무시 가능):', mergeErr);
           }
         });
       }
 
+      // 3-1. 그림: 옮기거나 지우거나 붙여 넣은 것만 반영 (그림 정보가 없는 예전 임시본이면 원본 유지)
+      if (drawings) applySheetImages(wb, ws, originalImages, drawings[sheetId]?.data || {});
+
       // 4. 틀 고정 적용
       if (uSheet.freeze && (uSheet.freeze.xSplit > 0 || uSheet.freeze.ySplit > 0)) {
         ws.views = [
           {
+            ...(ws.views?.[0] || {}),
             state: 'frozen',
             xSplit: uSheet.freeze.xSplit,
             ySplit: uSheet.freeze.ySplit,

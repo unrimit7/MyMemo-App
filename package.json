@@ -14,6 +14,7 @@
     "@rhwp/core": "^0.9.0",
     "@rhwp/editor": "^0.9.0",
     "@univerjs/preset-sheets-core": "^1.4.0",
+    "@univerjs/preset-sheets-drawing": "1.4.0",
     "@univerjs/presets": "^1.4.0",
     "docx": "^9.15.2",
     "docx-preview": "^0.4.1",

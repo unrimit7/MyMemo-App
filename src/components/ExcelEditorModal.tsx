@@ -11,12 +11,15 @@ import {
   Loader2,
   FolderDown,
 } from 'lucide-react';
-import { createUniver, defaultTheme, LocaleType } from '@univerjs/presets';
+import { createUniver, defaultTheme, LocaleType, mergeLocales } from '@univerjs/presets';
 import { UniverSheetsCorePreset } from '@univerjs/preset-sheets-core';
 import UniverPresetSheetsCoreKoKR from '@univerjs/preset-sheets-core/locales/ko-KR';
 import '@univerjs/preset-sheets-core/lib/index.css';
+import { UniverSheetsDrawingPreset } from '@univerjs/preset-sheets-drawing';
+import UniverPresetSheetsDrawingKoKR from '@univerjs/preset-sheets-drawing/locales/ko-KR';
+import '@univerjs/preset-sheets-drawing/lib/index.css';
 
-import { dataUrlToUniverWorkbook, univerSnapshotToDataUrl, type StructuralOperation } from '../utils/univerAdapter';
+import { dataUrlToUniverWorkbook, snapshotDrawings, univerSnapshotToDataUrl, type StructuralOperation } from '../utils/univerAdapter';
 import { invalidateExcelCache } from '../utils/excelViewer';
 import { detectExcelUnsupportedFeatures, type UnsupportedFeatureReport } from '../utils/excelLossDetector';
 import { chartRestoreBlockReason } from '../utils/excelChartRestore';
@@ -133,9 +136,11 @@ export const ExcelEditorModal: React.FC<ExcelEditorModalProps> = ({
       }
       return out;
     };
+    const drawings = snapshotDrawings(snapshot);
     for (const id of sheetIds) {
       const s = snapshot.sheets?.[id];
       if (!s) continue;
+      const images = Object.values(drawings?.[id]?.data || {}).map((d: any) => [d.drawingId, d.sheetTransform?.from, d.sheetTransform?.to]);
       sheetsSummary[id] = {
         name: s.name,
         cellData: normalizeCells(s.cellData),
@@ -145,6 +150,7 @@ export const ExcelEditorModal: React.FC<ExcelEditorModalProps> = ({
         rowData: pickSizes(s.rowData, 'h'),
         columnData: pickSizes(s.columnData, 'w'),
         freeze: s.freeze,
+        ...(images.length > 0 ? { images } : {}),
       };
     }
     const payload = JSON.stringify({
@@ -419,6 +425,12 @@ export const ExcelEditorModal: React.FC<ExcelEditorModalProps> = ({
         }
 
         const workbookData = await dataUrlToUniverWorkbook(data, title);
+        // 앱에 들어 있는 글꼴(나눔고딕 등)은 화면을 그리기 전에 받아 둬야 첫 화면부터 적용된다
+        const fonts = new Set(Object.values(workbookData.styles).map((st) => st?.ff).filter(Boolean));
+        await Promise.race([
+          Promise.allSettled([...fonts].map((f) => document.fonts.load(`12px "${f}"`, '가A1'))),
+          new Promise((resolve) => setTimeout(resolve, 1500)),
+        ]);
         if (isDisposed || !containerRef.current) return;
         if ((workbookData as any).isFallbackMode) {
           setIsFallbackMode(true);
@@ -427,7 +439,7 @@ export const ExcelEditorModal: React.FC<ExcelEditorModalProps> = ({
         const { univer, univerAPI } = createUniver({
           locale: LocaleType.KO_KR,
           locales: {
-            [LocaleType.KO_KR]: UniverPresetSheetsCoreKoKR,
+            [LocaleType.KO_KR]: mergeLocales(UniverPresetSheetsCoreKoKR, UniverPresetSheetsDrawingKoKR),
           },
           theme: defaultTheme,
           presets: [
@@ -443,7 +455,13 @@ export const ExcelEditorModal: React.FC<ExcelEditorModalProps> = ({
               sheets: {
                 allowArrowKeyWrapOnSheetBoundary: false,
               },
+              // 셀 안 그림·시트 배경 그림은 파일에 저장할 수 없으므로 메뉴를 숨긴다
+              menu: {
+                'sheet.menu.image': { hidden: true },
+                'sheet.menu.worksheet-background-image': { hidden: true },
+              },
             }),
+            UniverSheetsDrawingPreset(),
           ],
         });
 

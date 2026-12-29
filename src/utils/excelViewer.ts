@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import ExcelJS from 'exceljs';
-import { normalizeHancellXlsx } from './univerAdapter';
+import { normalizeHancellXlsx, readDigitWidth } from './univerAdapter';
+import { colWidthToPx, localizeNumFmt, readSheetImages, rowHeightToPx, sheetMetrics, type SheetImage } from './excelMetrics';
 import { resolveBytesFromDataOrUrl, isIdbBlobRef } from './attachmentStorage';
 
 export interface ParsedSheetData {
@@ -39,6 +40,11 @@ export interface CellVisualInfo {
   bgColor?: string;        // 원본 지정 배경색 (예: '#f7ebdd'), 미지정 시 undefined -> 기본 #ffffff
   bold?: boolean;
   italic?: boolean;
+  fontName?: string;
+  /** 글자 크기(pt) */
+  fontSize?: number;
+  valign?: 'top' | 'middle' | 'bottom';
+  wrap?: boolean;
   align?: 'left' | 'center' | 'right';
   border?: {
     top?: boolean;
@@ -64,6 +70,114 @@ export interface ParsedWorkbook {
   /** 숨긴 행·열 (0부터 시작하는 표 위치). 미리보기에서 엑셀처럼 보이지 않게 한다 */
   hiddenRows?: Record<string, number[]>;
   hiddenCols?: Record<string, number[]>;
+  /** 시트 전체 모양 (기본 크기·격자선·그림). 원본 서식까지 읽은 경우에만 있다 */
+  layouts?: Record<string, SheetLayout>;
+}
+
+export interface SheetLayout {
+  defaultColPx: number;
+  defaultRowPx: number;
+  showGridLines: boolean;
+  images: SheetImage[];
+}
+
+const GRID_LINE = '1px solid #e2e8f0';
+
+export interface CellLook {
+  fontFamily: string;
+  fontSize: string;
+  lineHeight: string;
+  padding: string;
+  verticalAlign: 'top' | 'middle' | 'bottom';
+  whiteSpace: 'pre' | 'pre-wrap';
+  borderTop: string;
+  borderBottom: string;
+  borderLeft: string;
+  borderRight: string;
+}
+
+/**
+ * 셀 하나(병합이면 병합 영역 전체)를 엑셀·한셀처럼 보이게 하는 스타일. 메모 카드와 큰 화면 보기가 함께 쓴다.
+ * 테두리는 맞닿은 옆 셀에만 지정돼 있어도 그려지므로 양쪽을 모두 본다.
+ */
+export function cellLook(
+  styles: CellVisualInfo[][] | undefined,
+  layout: SheetLayout,
+  r: number,
+  c: number,
+  rowSpan = 1,
+  colSpan = 1
+): CellLook {
+  const at = (y: number, x: number) => styles?.[y]?.[x];
+  const v = at(r, c);
+  const r1 = r + rowSpan - 1;
+  const c1 = c + colSpan - 1;
+  const none = layout.showGridLines ? GRID_LINE : 'none';
+  const line = (
+    own: CellVisualInfo | undefined,
+    side: 'top' | 'bottom' | 'left' | 'right',
+    next: CellVisualInfo | undefined,
+    opposite: 'top' | 'bottom' | 'left' | 'right'
+  ) => {
+    const s = own?.border?.sides?.[side] || next?.border?.sides?.[opposite];
+    return s ? borderCss(s.style, s.color) : none;
+  };
+  // 줄 바꿈이 없는 글자는 엑셀처럼 옆 빈칸으로 이어서 보여 준다. 옆 칸에 내용이 있으면 잘리지 않도록 줄을 바꾼다
+  const next = at(r, c1 + 1);
+  const spills = !v?.wrap && !v?.richTextRuns && v?.align === 'left' && !next?.formattedText;
+  const font = (v?.fontName || '').replace(/["'<>;&\\]/g, '');
+  return {
+    fontFamily: `${font ? `'${font}', ` : ''}'Malgun Gothic', sans-serif`,
+    fontSize: `${Math.round((((v?.fontSize || 11) * 96) / 72) * 10) / 10}px`,
+    lineHeight: '1.25',
+    padding: '0 2px',
+    verticalAlign: v?.valign || 'bottom',
+    whiteSpace: spills ? 'pre' : 'pre-wrap',
+    borderTop: line(v, 'top', at(r - 1, c), 'bottom'),
+    borderBottom: line(at(r1, c), 'bottom', at(r1 + 1, c), 'top'),
+    borderLeft: line(v, 'left', at(r, c - 1), 'right'),
+    borderRight: line(at(r, c1), 'right', next, 'left'),
+  };
+}
+
+/** 그림이 시작하는 셀(병합이면 병합의 첫 셀)과 그 셀 안에서의 위치. 표 안에 그림을 겹쳐 그릴 때 쓴다 */
+export function placeImages(
+  parsed: ParsedWorkbook,
+  sheetName: string,
+  mergeMap: Map<string, CellMergeInfo>
+): Map<string, { image: SheetImage; left: number; top: number }[]> {
+  const out = new Map<string, { image: SheetImage; left: number; top: number }[]>();
+  const layout = parsed.layouts?.[sheetName];
+  if (!layout) return out;
+  const hiddenRows = new Set(parsed.hiddenRows?.[sheetName] || []);
+  const hiddenCols = new Set(parsed.hiddenCols?.[sheetName] || []);
+  const before = (n: number, sizes: (number | undefined)[] | undefined, fallback: number, hidden: Set<number>) => {
+    let total = 0;
+    for (let i = 0; i < n; i++) if (!hidden.has(i)) total += sizes?.[i] ?? fallback;
+    return total;
+  };
+  for (const image of layout.images) {
+    let r = image.from.row;
+    let c = image.from.column;
+    if (mergeMap.get(`${r},${c}`)?.isCovered) {
+      const m = parsed.merges?.[sheetName]?.find((x) => r >= x.s.r && r <= x.e.r && c >= x.s.c && c <= x.e.c);
+      if (m) {
+        r = m.s.r;
+        c = m.s.c;
+      }
+    }
+    while (hiddenRows.has(r)) r++;
+    while (hiddenCols.has(c)) c++;
+    const key = `${r},${c}`;
+    const list = out.get(key) || [];
+    list.push({
+      image,
+      left: image.left - before(c, parsed.colWidths?.[sheetName], layout.defaultColPx, hiddenCols),
+      top: image.top - before(r, parsed.rowHeights?.[sheetName], layout.defaultRowPx, hiddenRows),
+    });
+    out.set(key, list);
+  }
+  return out;
 }
 
 /** 엑셀 테두리 종류 → 미리보기 CSS (격자선 1px보다 굵게 해 겹치는 선에서 항상 보이게) */
@@ -930,7 +1044,7 @@ export function parseExcelWorkbook(dataOrUrl: string, cacheKey?: string): Parsed
   try {
     const bytes = dataUrlToUint8Array(dataOrUrl);
     // cellStyles: 숨긴 행·열(!rows/!cols hidden)을 읽기 위해 필요
-    const workbook = XLSX.read(bytes, { type: 'array', cellDates: true, cellStyles: true });
+    const workbook = XLSX.read(bytes, { type: 'array', cellDates: true, cellStyles: true, dateNF: 'yyyy-mm-dd' });
 
     const sheets: Record<string, (string | number)[][]> = {};
     const cellStyles: Record<string, CellVisualInfo[][]> = {};
@@ -1161,6 +1275,8 @@ export async function parseExcelWorkbookWithStyles(dataOrUrl: string, cacheKey?:
     const rowHeights: Record<string, (number | undefined)[]> = {};
     const hiddenRows: Record<string, number[]> = {};
     const hiddenCols: Record<string, number[]> = {};
+    const layouts: Record<string, SheetLayout> = {};
+    const mdw = await readDigitWidth(bytes);
 
     wb.worksheets.forEach((ws: any) => {
       const sName = ws.name || 'Sheet1';
@@ -1168,20 +1284,29 @@ export async function parseExcelWorkbookWithStyles(dataOrUrl: string, cacheKey?:
 
       const rows: (string | number)[][] = [];
       const sheetStyles: CellVisualInfo[][] = [];
-      const rowCount = ws.rowCount || 0;
-      const colCount = ws.columnCount || 0;
+      const metrics = sheetMetrics(ws, mdw);
+      const images = readSheetImages(wb, ws, metrics);
+      layouts[sName] = {
+        defaultColPx: metrics.defaultColPx,
+        defaultRowPx: metrics.defaultRowPx,
+        showGridLines: ws.views?.[0]?.showGridLines !== false,
+        images,
+      };
+      // 내용 아래·오른쪽에 놓인 그림까지 보이도록 범위를 넓힌다
+      const rowCount = Math.max(ws.rowCount || 0, ...images.map((im) => im.to.row + 1));
+      const colCount = Math.max(ws.columnCount || 0, ...images.map((im) => im.to.column + 1));
 
       // 열 너비(엑셀 문자 단위 → px)와 행 높이(pt → px)
       const cw: (number | undefined)[] = [];
       for (let c = 1; c <= colCount; c++) {
         const w = ws.getColumn(c)?.width;
-        cw.push(typeof w === 'number' && w > 0 ? Math.round(w * 7 + 5) : undefined);
+        cw.push(typeof w === 'number' && w > 0 ? colWidthToPx(w, mdw) : undefined);
       }
       colWidths[sName] = cw;
       const rh: (number | undefined)[] = [];
       for (let r = 1; r <= rowCount; r++) {
         const h = ws.getRow(r)?.height;
-        rh.push(typeof h === 'number' && h > 0 ? Math.round(h * 1.33) : undefined);
+        rh.push(typeof h === 'number' && h > 0 ? rowHeightToPx(h) : undefined);
       }
       rowHeights[sName] = rh;
       const hc: number[] = [];
@@ -1211,7 +1336,7 @@ export async function parseExcelWorkbookWithStyles(dataOrUrl: string, cacheKey?:
 
         for (let c = 1; c <= colCount; c++) {
           const cell = row.getCell(c);
-          const numFmt = cell.numFmt;
+          const numFmt = localizeNumFmt(cell.numFmt);
           let rawVal = cell.value;
           let val: any = rawVal;
           let formattedText = '';
@@ -1335,6 +1460,10 @@ export async function parseExcelWorkbookWithStyles(dataOrUrl: string, cacheKey?:
             bgColor,
             bold: !!font.bold,
             italic: !!font.italic,
+            fontName: font.name,
+            fontSize: font.size,
+            valign: alignment.vertical === 'top' || alignment.vertical === 'middle' ? alignment.vertical : 'bottom',
+            wrap: !!alignment.wrapText,
             align,
             border: hasBorder ? {
               top: !!border.top?.style,
@@ -1380,6 +1509,7 @@ export async function parseExcelWorkbookWithStyles(dataOrUrl: string, cacheKey?:
       rowHeights,
       hiddenRows,
       hiddenCols,
+      layouts,
     };
 
     if (dataSignature) {
@@ -1413,6 +1543,7 @@ export function renderExcelTableHtml(
   const sheetRowHeights = parsed.rowHeights?.[sheetName] || [];
   const hiddenRowSet = new Set(parsed.hiddenRows?.[sheetName] || []);
   const hiddenColSet = new Set(parsed.hiddenCols?.[sheetName] || []);
+  const layout = parsed.layouts?.[sheetName];
   // 병합이 숨긴 행·열을 걸치면 보이는 칸 수만큼만 합친다
   const visibleSpan = (start: number, span: number, hidden: Set<number>) => {
     let n = 0;
@@ -1437,18 +1568,26 @@ export function renderExcelTableHtml(
     lastRow = Math.max(lastRow, m.e.r);
     lastCol = Math.max(lastCol, m.e.c);
   });
+  layout?.images.forEach((im) => {
+    lastRow = Math.max(lastRow, im.to.row);
+    lastCol = Math.max(lastCol, im.to.column);
+  });
   const rows = allRows.slice(0, Math.max(lastRow + 1, 1));
   const totalRows = lastRow >= 0 ? lastRow + 1 : 0;
   const colCount = Math.max(lastCol + 1, 1);
   const previewRows = rows.slice(0, maxRows);
   const mergeMap = buildMergeMap(sheetMerges);
+  const imagesAt = placeImages(parsed, sheetName, mergeMap);
+  // 원본 열 너비를 지키면서 남는 폭은 맨 오른쪽 빈 열이 채운다
+  const filler = (tag: 'th' | 'td') =>
+    layout ? `<${tag} class="excel-filler" style="padding: 0 !important; min-width: 0 !important; border: none !important; background-color: #ffffff !important;"></${tag}>` : '';
 
   const colHeaders = Array.from({ length: colCount })
     .map((_, cIdx) => {
       if (hiddenColSet.has(cIdx)) return '';
-      const w = sheetColWidths[cIdx];
+      const w = sheetColWidths[cIdx] ?? layout?.defaultColPx;
       const widthCss = w ? `width: ${w}px; min-width: ${w}px; max-width: ${w}px;` : 'min-width: 85px;';
-      return `<th class="excel-th" style="padding: 6px 12px; font-family: monospace; font-size: 11px; font-weight: 600; color: #334155 !important; background-color: #f1f5f9 !important; border-right: 1px solid #cbd5e1 !important; border-bottom: 1px solid #cbd5e1 !important; ${widthCss} text-align: center !important; user-select: none;">${getColumnLabel(cIdx)}</th>`;
+      return `<th class="excel-th" style="padding: 6px ${layout ? '0 !important' : '12px'}; font-family: monospace; font-size: 11px; font-weight: 600; color: #334155 !important; background-color: #f1f5f9 !important; border-right: 1px solid #cbd5e1 !important; border-bottom: 1px solid #cbd5e1 !important; ${widthCss} text-align: center !important; user-select: none;">${getColumnLabel(cIdx)}</th>`;
     })
     .join('');
 
@@ -1456,7 +1595,7 @@ export function renderExcelTableHtml(
     <thead style="background-color: #f1f5f9 !important; position: sticky; top: 0; z-index: 10;">
       <tr>
         <th class="excel-th-num" style="width: 40px; min-width: 40px; padding: 6px 8px; text-align: center !important; font-size: 10px; font-weight: 700; color: #64748b !important; background-color: #e2e8f0 !important; border-right: 1px solid #cbd5e1 !important; border-bottom: 1px solid #cbd5e1 !important; position: sticky; left: 0; z-index: 20; user-select: none;">#</th>
-        ${colHeaders}
+        ${colHeaders}${filler('th')}
       </tr>
     </thead>
   `;
@@ -1481,7 +1620,7 @@ export function renderExcelTableHtml(
 
         const cellVisual = rowStyle ? rowStyle[cIdx] : undefined;
         // 기본 바탕 흰색, 기본 글자 검정(rgb(0,0,0)), 원본 지정 색상이 있으면 원본 색상 적용
-        const effectiveBg = cellVisual?.bgColor || (isMerged ? '#f8fafc' : '#ffffff');
+        const effectiveBg = cellVisual?.bgColor || (isMerged && !layout ? '#f8fafc' : '#ffffff');
         const effectiveColor = cellVisual?.isFormulaFallback
           ? '#94a3b8'
           : (cellVisual?.textColor || '#000000');
@@ -1521,6 +1660,42 @@ export function renderExcelTableHtml(
         } else {
           borderCssText = `border-right: 1px solid ${borderColor} !important; border-bottom: 1px solid ${borderColor} !important;`;
         }
+        if (layout) {
+          const look = cellLook(sheetStyles, layout, rIdx, cIdx, mergeInfo?.rowSpan, mergeInfo?.colSpan);
+          const pics = (imagesAt.get(`${rIdx},${cIdx}`) || [])
+            .map((p) => `<img src="${p.image.dataUrl}" alt="" style="position: absolute; left: ${p.left}px; top: ${p.top}px; width: ${p.image.width}px; height: ${p.image.height}px; max-width: none !important; margin: 0 !important; padding: 0 !important; border: none !important; border-radius: 0 !important; box-shadow: none !important; background: none !important; z-index: 5; pointer-events: none;">`)
+            .join('');
+          const css = {
+            'background-color': effectiveBg,
+            color: effectiveColor,
+            'font-weight': isBold ? '700' : '400',
+            'font-style': cellVisual?.italic ? 'italic' : 'normal',
+            'text-align': textAlign,
+            'font-family': look.fontFamily,
+            'font-size': look.fontSize,
+            'line-height': look.lineHeight,
+            padding: look.padding,
+            'vertical-align': look.verticalAlign,
+            'white-space': look.whiteSpace,
+            'word-break': 'break-word',
+            'min-width': '0',
+            'max-width': colSpan > 1 ? 'none' : '0',
+            'border-top': look.borderTop,
+            'border-bottom': look.borderBottom,
+            'border-left': look.borderLeft,
+            'border-right': look.borderRight,
+          };
+          const cssText = Object.entries(css).map(([k, val]) => `${k}: ${val} !important;`).join(' ');
+          // 옆 빈칸으로 이어지는 글자가 다음 칸의 흰 바탕에 가려지지 않게 위로 올린다
+          const inner = look.whiteSpace === 'pre' && cellInnerHtml
+            ? `<span style="position: relative; z-index: 1;">${cellInnerHtml}</span>`
+            : cellInnerHtml;
+          cellsHtml.push(
+            `<td${colSpanAttr}${rowSpanAttr} class="excel-td" style="${pics ? 'position: relative; ' : ''}${cssText}">${inner}${pics}</td>`
+          );
+          continue;
+        }
+
         const colW = sheetColWidths[cIdx];
         const widthCss = colW && !(mergeInfo && mergeInfo.colSpan > 1) ? `width: ${colW}px; max-width: ${colW}px;` : 'max-width: 320px;';
 
@@ -1531,11 +1706,11 @@ export function renderExcelTableHtml(
         );
       }
 
-      const rowH = sheetRowHeights[rIdx];
+      const rowH = sheetRowHeights[rIdx] ?? layout?.defaultRowPx;
       return `
-        <tr class="excel-tr" style="background-color: #ffffff;${rowH ? ` height: ${rowH}px;` : ''}">
-          <td class="excel-td-num" style="padding: 6px 8px; text-align: center !important; font-size: 10px; font-family: monospace; font-weight: 600; color: #64748b !important; background-color: #f8fafc !important; border-right: 1px solid #cbd5e1 !important; border-bottom: 1px solid #e2e8f0 !important; position: sticky; left: 0; z-index: 10; user-select: none;">${rIdx + 1}</td>
-          ${cellsHtml.join('')}
+        <tr class="excel-tr" style="background-color: #ffffff;${layout ? ' border: none !important;' : ''}${rowH ? ` height: ${rowH}px;` : ''}">
+          <td class="excel-td-num" style="padding: ${layout ? '0 8px !important' : '6px 8px'}; text-align: center !important; font-size: 10px; font-family: monospace; font-weight: 600; color: #64748b !important; background-color: #f8fafc !important; border-right: 1px solid #cbd5e1 !important; border-bottom: 1px solid #e2e8f0 !important; position: sticky; left: 0; z-index: 10; user-select: none;">${rIdx + 1}</td>
+          ${cellsHtml.join('')}${filler('td')}
         </tr>
       `;
     })
