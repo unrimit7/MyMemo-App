@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useCtrlWheelZoom } from '../hooks/useCtrlWheelZoom';
+import { coverTableWithCanvas, ignoresLightOptOut } from '../utils/tableCanvasPaint';
 import { attachPinchZoom, TOUCH_ZOOM_MAX, TOUCH_ZOOM_MIN } from '../utils/touchZoom';
 import { 
   X, 
@@ -243,7 +244,10 @@ export const ExcelViewerModal: React.FC<ExcelViewerModalProps> = ({
   useEffect(() => {
     const el = containerRef.current;
     if (!el || !isOpen) return;
-    return attachPinchZoom(el, { getContent: () => contentRef.current, onEnd: setZoom });
+    const getContent = () => contentRef.current;
+    const detachPinch = attachPinchZoom(el, { getContent, onEnd: setZoom });
+    const uncover = ignoresLightOptOut() ? coverTableWithCanvas(el, getContent) : undefined;
+    return () => { detachPinch(); uncover?.(); };
   }, [isOpen]);
 
   if (!isOpen) return null;

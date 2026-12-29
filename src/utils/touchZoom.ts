@@ -1,4 +1,6 @@
 // 휴대폰 터치 확대/축소 공용 도구: 배율 표시, 표 보기 화면(스크롤 영역)의 두 손가락 확대·이동
+import { coverTableWithCanvas, ignoresLightOptOut } from './tableCanvasPaint';
+
 export const TOUCH_ZOOM_MIN = 0.2;
 export const TOUCH_ZOOM_MAX = 4;
 
@@ -102,11 +104,13 @@ export function attachPinchZoom(scroller: HTMLElement, { getContent, onEnd }: Pi
 }
 
 const pinchCards = new WeakSet<HTMLElement>();
-/** 메모 안 엑셀 카드의 표에 두 손가락 확대/축소를 붙인다 (이미 붙은 카드는 건너뜀) */
+/** 메모 안 엑셀 카드의 표에 두 손가락 확대/축소와 어둡게 보기 대응을 붙인다 (이미 붙은 카드는 건너뜀) */
 export function attachExcelCardPinch(root: HTMLElement) {
   root.querySelectorAll<HTMLElement>('.excel-inline-grid').forEach((grid) => {
     if (pinchCards.has(grid)) return;
     pinchCards.add(grid);
-    attachPinchZoom(grid, { getContent: () => grid.firstElementChild as HTMLElement | null });
+    const getContent = () => grid.querySelector<HTMLElement>('table')?.parentElement ?? null;
+    attachPinchZoom(grid, { getContent });
+    if (ignoresLightOptOut()) coverTableWithCanvas(grid, getContent);
   });
 }
