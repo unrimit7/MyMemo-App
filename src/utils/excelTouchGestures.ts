@@ -162,18 +162,18 @@ export function attachExcelTouchGestures(host: HTMLElement, univer: any, api: an
   };
 
   // ── 범위 선택 ──
+  const mergesOf = (ws: any): Box[] => (ws.getMergedRanges?.() || []).map((m: any) => {
+    const r = m.getRange();
+    return { r1: r.startRow, c1: r.startColumn, r2: r.endRow, c2: r.endColumn };
+  });
   const selectTo = (p: Point) => {
     const v = sheetView();
     const to = cellAt(p);
     if (!v || !to || !anchor) return;
-    const merges: Box[] = (v.ws.getMergedRanges?.() || []).map((m: any) => {
-      const r = m.getRange();
-      return { r1: r.startRow, c1: r.startColumn, r2: r.endRow, c2: r.endColumn };
-    });
     const box = expandToMerges({
       r1: Math.min(anchor.row, to.row), r2: Math.max(anchor.row, to.row),
       c1: Math.min(anchor.col, to.col), c2: Math.max(anchor.col, to.col),
-    }, merges);
+    }, mergesOf(v.ws));
     const now = currentBox();
     if (now && now.r1 === box.r1 && now.r2 === box.r2 && now.c1 === box.c1 && now.c2 === box.c2) return;
     v.ws.getRange(box.r1, box.c1, box.r2 - box.r1 + 1, box.c2 - box.c1 + 1).activate();
@@ -219,18 +219,37 @@ export function attachExcelTouchGestures(host: HTMLElement, univer: any, api: an
       button: 0, buttons: type === 'pointerdown' ? 1 : 0,
     });
     (ev as any)[SYNTHETIC] = true;
+    // 브라우저에 따라 코드로 만든 이벤트의 offsetX/Y가 0이라, Univer가 항상 맨 왼쪽 위(A1)를 누른 것으로 안다
+    const p = local(e);
+    Object.defineProperty(ev, 'offsetX', { value: p.x });
+    Object.defineProperty(ev, 'offsetY', { value: p.y });
     canvas!.dispatchEvent(ev);
+  };
+  // 휴대폰마다 터치 뒤에 따라오는 이벤트가 달라서, 누른 칸이 정말 선택됐는지 확인하고 아니면 직접 선택한다
+  let tapCheck: ReturnType<typeof setTimeout> | undefined;
+  const ensureSelected = (cell: Cell | null) => {
+    const v = sheetView();
+    if (!v || !cell || mode !== 'idle' || v.wb.isCellEditing?.() || v.scene.getTransformer?.()?.getSelectedObjectMap?.()?.size) return;
+    const now = currentBox();
+    const want = expandToMerges({ r1: cell.row, c1: cell.col, r2: cell.row, c2: cell.col }, mergesOf(v.ws));
+    if (now && now.r1 === want.r1 && now.c1 === want.c1 && now.r2 === want.r2 && now.c2 === want.c2) return;
+    v.ws.getRange(want.r1, want.c1, want.r2 - want.r1 + 1, want.c2 - want.c1 + 1).activate();
   };
   const tap = (e: PointerEvent, p: Point) => {
     const isDouble = e.timeStamp - lastTap.time < DOUBLE_TAP_MS && hit(p, lastTap, 24);
     lastTap = isDouble ? { time: 0, x: 0, y: 0 } : { time: e.timeStamp, ...p };
     if (!isDouble) setKeyboard(false);
+    const cell = cellAt(p);
     replay('pointerdown', e);
     replay('pointerup', e);
     if (isDouble) {
       const wb = api.getActiveWorkbook?.();
       if (wb && !wb.isCellEditing?.()) wb.startEditing?.();
       if (wb?.isCellEditing?.()) setKeyboard(true);
+    } else {
+      ensureSelected(cell);
+      clearTimeout(tapCheck);
+      tapCheck = setTimeout(() => ensureSelected(cell), 150);
     }
     updateDots();
   };
@@ -280,6 +299,7 @@ export function attachExcelTouchGestures(host: HTMLElement, univer: any, api: an
     if (!(target instanceof HTMLCanvasElement) || !target.id.startsWith('univer-sheet-main-canvas')) return;
     canvas = target;
     touchUsed = true;
+    clearTimeout(tapCheck);
     stopFrame();
     const p = local(e);
     if (points.size === 0) {
@@ -408,6 +428,7 @@ export function attachExcelTouchGestures(host: HTMLElement, univer: any, api: an
     doc.removeEventListener('pointerup', onEnd, true);
     doc.removeEventListener('pointercancel', onEnd, true);
     clearTimeout(longPress);
+    clearTimeout(tapCheck);
     stopFrame();
     cancelAnimationFrame(dotsQueued);
     onCommand?.dispose?.();

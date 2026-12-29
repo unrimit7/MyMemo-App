@@ -30,6 +30,13 @@ try {
   browser = await chromium.launch({ executablePath: chrome, headless: true });
   const ctx = await browser.newContext({ viewport: { width: 390, height: 780 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
   const page = await ctx.newPage();
+  // 코드로 만든 이벤트의 offsetX/Y를 0으로 주는 휴대폰 브라우저 흉내 (톡 누르면 A1이 선택되던 문제)
+  await page.addInitScript(() => {
+    for (const key of ['offsetX', 'offsetY']) {
+      const own = Object.getOwnPropertyDescriptor(MouseEvent.prototype, key);
+      Object.defineProperty(MouseEvent.prototype, key, { configurable: true, get() { return this.isTrusted ? own.get.call(this) : 0; } });
+    }
+  });
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   const cdp = await ctx.newCDPSession(page);
@@ -88,6 +95,11 @@ try {
   assert(s.sel === 'B5' && !s.editing, `톡 누르면 셀 선택 (${s.sel})`);
   assert(s.keyboardOff, '셀을 고르기만 할 때는 화면 키보드를 띄우지 않음');
   await shot('1_선택');
+
+  await tap(...cell(10, 3)); // 병합 칸(C10:D11)의 오른쪽 아래
+  await page.waitForTimeout(400);
+  s = await state();
+  assert(s.sel === 'C10:D11', `병합 칸을 톡 누르면 병합 전체 선택 (${s.sel})`);
 
   // 한 손가락으로 살짝 떨려도 선택, 밀면 이동
   await drag([cell(6, 2)], [[cell(6, 2)[0] + 6, cell(6, 2)[1] + 4]], { steps: 2 });
