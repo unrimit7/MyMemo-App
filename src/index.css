@@ -451,6 +451,11 @@
   background-color: rgba(99, 102, 241, 0.08);
 }
 
+/* 엑셀 편집기: 선택 칸 모서리에 놓이는 1px짜리 숨은 입력칸이 손가락 터치를 가로채지 않게 한다 (포커스는 코드로만 잡음) */
+.univer-container [id^="univer-doc-selection-container"] {
+  pointer-events: none;
+}
+
 /* ========================================================
    엑셀 인라인 뷰어(excel-inline-viewer) 전용 스타일 격리
    - 마크다운 전역 테이블(#cbd5e1 글자색, tr:nth-child(even) 어두운 배경) 오염 완벽 차단

@@ -28,6 +28,7 @@ import { loadHwpDocument, renderHwpPageToSvg, invalidateHwpCache } from '../util
 const ExcelViewerModal = React.lazy(() => import('./ExcelViewerModal').then((m) => ({ default: m.ExcelViewerModal })));
 const ExcelEditorModal = React.lazy(() => import('./ExcelEditorModal').then((m) => ({ default: m.ExcelEditorModal })));
 import { invalidateExcelCache, generateExcelDataUrl, switchExcelInlineSheet, hydrateExcelInlineStyles } from '../utils/excelViewer';
+import { attachExcelCardPinch } from '../utils/touchZoom';
 const DocxViewerModal = React.lazy(() => import('./DocxViewerModal').then((m) => ({ default: m.DocxViewerModal })));
 const DocxEditorModal = React.lazy(() => import('./DocxEditorModal').then((m) => ({ default: m.DocxEditorModal })));
 import { renderDocxToContainer, invalidateDocxCache } from '../utils/docxViewer';
@@ -1218,6 +1219,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     });
 
     // 엑셀 인라인 뷰어 원본 서식(글자색, 채우기색, 테두리) 비동기 하이드레이션
+    attachExcelCardPinch(preview);
     hydrateExcelInlineStyles(preview, (attId, fileName) => {
       const attMap = localAttachmentsRef.current || localAttachments || note?.attachments || {};
       const att = (attId && attMap[attId])

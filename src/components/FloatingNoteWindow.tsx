@@ -20,6 +20,7 @@ import { resolveCardAction, buildImportBlock, importErrorMessage, withSavedAttac
 import { printFromCard, printErrorMessage } from '../utils/printAttachment';
 import { hydratePptxInlineCards } from './pptxCardHydrator';
 import { invalidateExcelCache, switchExcelInlineSheet, hydrateExcelInlineStyles } from '../utils/excelViewer';
+import { attachExcelCardPinch } from '../utils/touchZoom';
 import {
   hydrateAttachmentBlobUrls,
   resolveAttachmentUrlOrData,
@@ -325,6 +326,7 @@ export const FloatingNoteWindow: React.FC<FloatingNoteWindowProps> = ({
 
     // 엑셀 인라인 뷰어 원본 서식(글자색, 채우기색, 테두리) 비동기 하이드레이션
     const atts = note.attachments || {};
+    attachExcelCardPinch(preview);
     hydrateExcelInlineStyles(preview, (attId, fileName) => {
       const att = (attId && atts[attId])
         || Object.values(atts).find((a) => a.id === attId || a.name === fileName)

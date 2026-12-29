@@ -9,6 +9,8 @@ export interface UseFloatingWindowOptions {
   minHeight?: number;
   /** true면 기본 모달을 화면 가로·세로 거의 전체로 연다 (엑셀처럼 넓은 표용) */
   wideModal?: boolean;
+  /** true면 휴대폰 폭에서 창 둘레의 검은 여백 없이 화면에 꽉 채운다 */
+  edgeToEdgeOnPhone?: boolean;
 }
 
 export function useFloatingWindow(options: UseFloatingWindowOptions = {}) {
@@ -19,6 +21,7 @@ export function useFloatingWindow(options: UseFloatingWindowOptions = {}) {
     minWidth = 380,
     minHeight = 320,
     wideModal = false,
+    edgeToEdgeOnPhone = false,
   } = options;
 
   const storageKey = `mymemo_floating_${id}`;
@@ -166,6 +169,9 @@ export function useFloatingWindow(options: UseFloatingWindowOptions = {}) {
     };
   }, [isDragging, isResizing, size.width, position.x, position.y, minWidth, minHeight]);
 
+  const phoneWrap = edgeToEdgeOnPhone ? ' max-sm:p-0' : '';
+  const phoneBox = edgeToEdgeOnPhone ? ' max-sm:h-full max-sm:rounded-none max-sm:border-0' : '';
+
   return {
     isFloating,
     setIsFloating,
@@ -190,8 +196,8 @@ export function useFloatingWindow(options: UseFloatingWindowOptions = {}) {
       : isFloating
       ? 'fixed inset-0 z-50 pointer-events-none select-none overflow-hidden'
       : wideModal
-      ? 'fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex flex-col items-center justify-center p-2 select-none animate-fadeIn'
-      : 'fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex flex-col items-center justify-center p-2 md:p-4 select-none animate-fadeIn',
+      ? `fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex flex-col items-center justify-center p-2 select-none animate-fadeIn${phoneWrap}`
+      : `fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex flex-col items-center justify-center p-2 md:p-4 select-none animate-fadeIn${phoneWrap}`,
     windowContainerProps: {
       style: isFullscreen
         ? {
@@ -217,8 +223,8 @@ export function useFloatingWindow(options: UseFloatingWindowOptions = {}) {
         : isFloating
         ? 'pointer-events-auto bg-slate-900 border border-slate-700/80 rounded-2xl shadow-[0_25px_60px_-15px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden ring-1 ring-white/10 relative'
         : wideModal
-        ? 'w-full h-full bg-slate-900 border border-slate-800 rounded-xl shadow-2xl flex flex-col overflow-hidden relative'
-        : 'w-full max-w-6xl h-[95vh] bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden relative',
+        ? `w-full h-full bg-slate-900 border border-slate-800 rounded-xl shadow-2xl flex flex-col overflow-hidden relative${phoneBox}`
+        : `w-full max-w-6xl h-[95vh] bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden relative${phoneBox}`,
     },
     toggleFullscreenButton: (
       <button

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useCtrlWheelZoom } from '../hooks/useCtrlWheelZoom';
+import { attachPinchZoom, TOUCH_ZOOM_MAX, TOUCH_ZOOM_MIN } from '../utils/touchZoom';
 import { 
   X, 
   Search, 
@@ -49,7 +50,8 @@ export const ExcelViewerModal: React.FC<ExcelViewerModalProps> = ({
   const [rowLimit, setRowLimit] = useState<number>(VIEW_ROW_STEP);
 
   const containerRef = useRef<HTMLDivElement>(null);
-  const floating = useFloatingWindow({ id: 'excel-viewer', defaultWidth: 1400, defaultHeight: 900, wideModal: true });
+  const contentRef = useRef<HTMLDivElement>(null);
+  const floating = useFloatingWindow({ id: 'excel-viewer', defaultWidth: 1400, defaultHeight: 900, wideModal: true, edgeToEdgeOnPhone: true });
   const { toggleFullscreen } = floating;
 
   // 워크북 로드 (동기 즉시 표시 + 비동기 원본 서식/스타일 보강)
@@ -234,7 +236,14 @@ export const ExcelViewerModal: React.FC<ExcelViewerModalProps> = ({
   }, [isOpen, onClose, toggleFullscreen]);
 
   // 보기 영역 위 Ctrl+휠은 브라우저 대신 문서 배율만 바꾼다 (버튼과 같은 범위)
-  useCtrlWheelZoom(containerRef, setZoom, { min: 0.7, max: 1.6, enabled: isOpen });
+  useCtrlWheelZoom(containerRef, setZoom, { min: TOUCH_ZOOM_MIN, max: TOUCH_ZOOM_MAX, enabled: isOpen });
+
+  // 휴대폰: 두 손가락으로 확대/축소·이동
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !isOpen) return;
+    return attachPinchZoom(el, { getContent: () => contentRef.current, onEnd: setZoom });
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -297,7 +306,7 @@ export const ExcelViewerModal: React.FC<ExcelViewerModalProps> = ({
             <div className="hidden sm:flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-lg p-0.5 text-xs text-slate-300">
               <button
                 type="button"
-                onClick={() => setZoom((prev) => Math.max(0.7, prev - 0.1))}
+                onClick={() => setZoom((prev) => Math.max(TOUCH_ZOOM_MIN, prev - 0.1))}
                 className="p-1 hover:text-white hover:bg-slate-800 rounded"
                 title="축소"
               >
@@ -308,7 +317,7 @@ export const ExcelViewerModal: React.FC<ExcelViewerModalProps> = ({
               </span>
               <button
                 type="button"
-                onClick={() => setZoom((prev) => Math.min(1.6, prev + 0.1))}
+                onClick={() => setZoom((prev) => Math.min(TOUCH_ZOOM_MAX, prev + 0.1))}
                 className="p-1 hover:text-white hover:bg-slate-800 rounded"
                 title="확대"
               >
@@ -395,6 +404,7 @@ export const ExcelViewerModal: React.FC<ExcelViewerModalProps> = ({
         {workbook && workbook.sheetNames.length > 0 && (
           <PageThumbnailSidebar
             storageKey="excel-viewer"
+            className="max-sm:hidden"
             unit="시트"
             count={workbook.sheetNames.length}
             current={Math.max(0, workbook.sheetNames.indexOf(activeSheetName))}
@@ -414,7 +424,7 @@ export const ExcelViewerModal: React.FC<ExcelViewerModalProps> = ({
         <div
           ref={containerRef}
           className="flex-1 min-w-0 overflow-auto bg-[#f8fafc] p-3 select-text"
-          style={{ fontSize: `${Math.round(13 * zoom)}px` }}
+          style={{ fontSize: `${Math.round(13 * zoom)}px`, colorScheme: 'light' }}
         >
           {filteredRows.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-slate-400 gap-2">
@@ -424,7 +434,7 @@ export const ExcelViewerModal: React.FC<ExcelViewerModalProps> = ({
               </p>
             </div>
           ) : (
-            <div className="inline-block min-w-full align-middle border border-[#cbd5e1] rounded-lg overflow-hidden bg-white shadow-sm" style={{ zoom }}>
+            <div ref={contentRef} className="inline-block min-w-full align-middle border border-[#cbd5e1] rounded-lg overflow-hidden bg-white shadow-sm" style={{ zoom }}>
               <table className="min-w-full border-collapse text-left font-sans bg-white">
                 {/* 상단 열 헤더 (A, B, C...) */}
                 <thead className="bg-[#f1f5f9] sticky top-0 z-20 border-b border-[#cbd5e1] shadow-xs">
