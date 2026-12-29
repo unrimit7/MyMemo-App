@@ -632,4 +632,34 @@ describe('GitHub 동기화 v2: 첨부 분리 + 커밋 1개', () => {
     expect(mem.notes.get('note-qqqqqq').content).toBe('B에서 새로 쓴 내용');
     expect(mem.notes.get('note-qqqqqq').syncStatus).toBe('pending');
   });
+
+  it('다른 기기에서 고친 버전을 받아 와도 이 기기의 되돌리기용 원본은 남는다', async () => {
+    const original = bigPdfDataUrl(8_000, 3);
+    const edited = bigPdfDataUrl(8_000, 5);
+    mem.notes.set('note-ssssss', makeNote('note-ssssss', '휴가', {
+      x: { id: 'x', name: '휴가.xlsx', type: 'application/octet-stream', data: edited, size: 8_000, originalData: original, originalDate: '2026-12-29T00:00:00Z' },
+    }));
+    await syncWithGitHub(config);
+    const deviceA = structuredClone(mem.notes.get('note-ssssss'));
+    expect(fileText(Array.from(headTree().keys()).find((p) => p.endsWith('.md'))!)).not.toContain('originalData');
+
+    // 기기 B가 받아서 글자와 첨부를 고쳐 올림
+    resetLocal();
+    await syncWithGitHub(config);
+    const b = mem.notes.get('note-ssssss');
+    expect(b.attachments.x.originalData).toBeUndefined();
+    b.attachments.x = { ...b.attachments.x, data: bigPdfDataUrl(8_000, 7) };
+    mem.notes.set('note-ssssss', { ...b, content: '휴가 B', syncStatus: 'pending', updatedAt: new Date(Date.now() + 5000).toISOString() });
+    await syncWithGitHub(config);
+
+    // 기기 A가 받아 옴: 내용은 B 버전, 원본 보관본은 유지
+    mem.notes.clear();
+    mem.notes.set('note-ssssss', deviceA);
+    await syncWithGitHub(config);
+    const got = mem.notes.get('note-ssssss');
+    expect(got.content).toBe('휴가 B');
+    expect(got.attachments.x.data.split(',')[1]).toBe(bigPdfDataUrl(8_000, 7).split(',')[1]);
+    expect(got.attachments.x.originalData).toBe(original);
+    expect(got.attachments.x.originalDate).toBe('2026-12-29T00:00:00Z');
+  });
 });

@@ -158,6 +158,23 @@ export async function materializeRemoteAttachments(
   localAtts: Record<string, AttachmentItem> | undefined
 ): Promise<Record<string, AttachmentItem> | undefined> {
   if (!remoteAtts) return remoteAtts;
+  const result: Record<string, AttachmentItem> = await materializeInner(config, remoteAtts, localAtts);
+
+  // 되돌리기용 원본(originalData)은 기본적으로 편집한 기기에만 있으므로,
+  // 다른 기기에서 고친 버전을 받아 와도 이 기기의 원본 보관본은 그대로 유지
+  for (const [id, att] of Object.entries(result)) {
+    const local = localAtts?.[id];
+    if (!att || !local?.originalData || att.originalData) continue;
+    result[id] = { ...att, originalData: local.originalData, originalDate: local.originalDate };
+  }
+  return result;
+}
+
+async function materializeInner(
+  config: GitHubConfig,
+  remoteAtts: Record<string, AttachmentItem>,
+  localAtts: Record<string, AttachmentItem> | undefined
+): Promise<Record<string, AttachmentItem>> {
   const result: Record<string, AttachmentItem> = {};
 
   for (const [id, att] of Object.entries(remoteAtts)) {
