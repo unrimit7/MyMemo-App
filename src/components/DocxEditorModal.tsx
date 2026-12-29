@@ -786,7 +786,7 @@ export const DocxEditorModal: React.FC<DocxEditorModalProps> = ({
         {/* 상단 1단: 헤더 */}
         <div 
           {...floating.headerProps}
-          className="px-4 py-2.5 bg-slate-900 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0"
+          className="relative px-4 py-2.5 bg-slate-900 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0"
         >
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="p-1.5 rounded-lg bg-blue-500/10 text-blue-400 border border-blue-500/20">
@@ -818,19 +818,22 @@ export const DocxEditorModal: React.FC<DocxEditorModalProps> = ({
           </div>
 
           {/* 우측 도구: 엔진 선택, 저장, 다운로드, 원본 되돌리기, 닫기 */}
-          <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
-            {saveToast && (
-              <div className="hidden sm:flex items-center gap-1.5 text-xs text-emerald-300 bg-emerald-950/40 border border-emerald-500/30 px-2.5 py-1 rounded-lg">
-                <CheckCircle size={13} />
-                <span>{saveToast}</span>
-              </div>
-            )}
-            {errorToast && (
-              <div className="hidden sm:flex items-center gap-1.5 text-xs text-rose-300 bg-rose-950/40 border border-rose-500/30 px-2.5 py-1 rounded-lg">
-                <AlertCircle size={13} />
-                <span>{errorToast}</span>
-              </div>
-            )}
+          <div className="flex flex-wrap items-center gap-2">
+            {/* 알림은 버튼 줄 아래에 겹쳐 띄워 닫기 버튼을 밀어내지 않게 한다 */}
+            <div className="absolute top-full right-3 mt-2 z-60 flex flex-col items-end gap-1 pointer-events-none">
+              {saveToast && (
+                <div className="hidden sm:flex items-center gap-1.5 text-xs text-emerald-300 bg-emerald-950 shadow-lg border border-emerald-500/30 px-2.5 py-1 rounded-lg">
+                  <CheckCircle size={13} />
+                  <span>{saveToast}</span>
+                </div>
+              )}
+              {errorToast && (
+                <div className="hidden sm:flex items-center gap-1.5 text-xs text-rose-300 bg-rose-950 shadow-lg border border-rose-500/30 px-2.5 py-1 rounded-lg">
+                  <AlertCircle size={13} />
+                  <span>{errorToast}</span>
+                </div>
+              )}
+            </div>
 
             {/* 편집 엔진 선택 셀렉터 */}
             <div className="flex items-center gap-1 bg-slate-950/70 border border-slate-800 rounded-lg px-2 py-1 text-xs">

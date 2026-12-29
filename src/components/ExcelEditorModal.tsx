@@ -1102,7 +1102,7 @@ export const ExcelEditorModal: React.FC<ExcelEditorModalProps> = ({
         {/* 상단 1단: 제목 & 저장 / 다운로드 / 닫기 헤더 */}
         <div
           {...floating.headerProps}
-          className="px-4 py-2.5 bg-slate-900 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0 select-none"
+          className="relative px-4 py-2.5 bg-slate-900 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0 select-none"
         >
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="p-1.5 rounded-lg bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
@@ -1133,18 +1133,21 @@ export const ExcelEditorModal: React.FC<ExcelEditorModalProps> = ({
 
           {/* 우측 저장 및 창 제어 버튼 */}
           <div className="flex items-center gap-2 shrink-0">
-            {saveToast && (
-              <div className="hidden sm:flex items-center gap-1.5 text-xs text-emerald-300 bg-emerald-950/40 border border-emerald-500/30 px-2.5 py-1 rounded-lg">
-                <CheckCircle size={13} />
-                <span>{saveToast}</span>
-              </div>
-            )}
-            {errorToast && (
-              <div className="hidden sm:flex items-center gap-1.5 text-xs text-rose-300 bg-rose-950/40 border border-rose-500/30 px-2.5 py-1 rounded-lg">
-                <AlertCircle size={13} />
-                <span>{errorToast}</span>
-              </div>
-            )}
+            {/* 알림은 버튼 줄 아래에 겹쳐 띄워 닫기 버튼을 밀어내지 않게 한다 */}
+            <div className="absolute top-full right-3 mt-2 z-60 flex flex-col items-end gap-1 pointer-events-none">
+              {saveToast && (
+                <div className="hidden sm:flex items-center gap-1.5 text-xs text-emerald-300 bg-emerald-950 shadow-lg border border-emerald-500/30 px-2.5 py-1 rounded-lg">
+                  <CheckCircle size={13} />
+                  <span>{saveToast}</span>
+                </div>
+              )}
+              {errorToast && (
+                <div className="hidden sm:flex items-center gap-1.5 text-xs text-rose-300 bg-rose-950 shadow-lg border border-rose-500/30 px-2.5 py-1 rounded-lg">
+                  <AlertCircle size={13} />
+                  <span>{errorToast}</span>
+                </div>
+              )}
+            </div>
 
             {/* 원본으로 되돌리기 버튼 (원본 백업이 존재하는 경우) */}
             {originalData && onRestoreOriginal && (
