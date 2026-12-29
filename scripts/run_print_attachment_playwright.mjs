@@ -66,6 +66,8 @@ try {
   });
   const page = await context.newPage();
   const errors = [];
+  const outside = [];
+  page.on('request', (r) => { if (/^(https?|wss?):/.test(r.url()) && new URL(r.url()).hostname !== 'localhost') outside.push(r.url()); });
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('dialog', (d) => { console.log('  안내 창:', d.message()); d.accept(); });
   await page.goto(`http://localhost:${PORT}/viewer_test.html`);
@@ -244,11 +246,13 @@ try {
     }
     await page.evaluate(([u, n]) => { window.__SAVED_DOCX__ = undefined; return window.__loadDocx(u, `${n}.docx`, `${n}2`); }, [url, name]);
     await readyPrint();
-    const line = page.locator('.superdoc-page .superdoc-line').filter({ hasText: '신청서' }).first();
+    // 왼쪽 쪽 그림(button 안의 복사본)이 아니라 편집 중인 쪽을 누른다
+    const line = page.locator('.superdoc-page .superdoc-line:not(button *)').filter({ hasText: '신청서' }).first();
     await line.click();
     await page.keyboard.press('End');
     await page.keyboard.type('EDIT777');
-    await page.waitForTimeout(500);
+    await page.locator('.superdoc-page .superdoc-line:not(button *)').filter({ hasText: 'EDIT777' }).first().waitFor({ timeout: 10000 });
+    await page.getByText('수정됨').first().waitFor({ timeout: 10000 });
     job = await printed(`${name}_편집기`, () => page.keyboard.press('Control+p'));
     assert(job.text.includes('EDIT777') && job.pages === count, '저장하지 않은 워드 수정 내용이 Ctrl+P로 인쇄됨');
     assert(!(await page.evaluate(() => window.__SAVED_DOCX__)), '워드도 인쇄만으로 저장되지는 않음');
@@ -297,6 +301,7 @@ try {
     });
     console.log(`  ${name}: ${job.pages}쪽, 앱 글꼴 사용: ${job.fonts.join(', ') || '없음'}`);
   }
+  assert(outside.length === 0, `문서를 열고 인쇄하는 동안 외부로 나가는 요청이 없음 ${outside.join(' / ')}`);
   assert(errors.length === 0, `화면 오류 없음 ${errors.join(' / ')}`);
   console.log('모두 통과');
 } catch (err) {

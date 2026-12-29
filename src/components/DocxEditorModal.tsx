@@ -434,6 +434,7 @@ export const DocxEditorModal: React.FC<DocxEditorModalProps> = ({
           selector: containerRef.current,
           document: blob,
           documentMode: 'editing',
+          telemetry: { enabled: false }, // 제작사로 가는 사용 통계 전송을 끈다 (사용자 결정, 2026-12-29)
         });
 
         superdocRef.current = superdoc;
@@ -654,6 +655,7 @@ export const DocxEditorModal: React.FC<DocxEditorModalProps> = ({
           selector: containerRef.current,
           document: restoredBlob,
           documentMode: 'editing',
+          telemetry: { enabled: false }, // 제작사로 가는 사용 통계 전송을 끈다 (사용자 결정, 2026-12-29)
         });
         superdocRef.current = superdoc;
         superdoc.on('ready', () => setIsLoading(false));
@@ -747,6 +749,7 @@ export const DocxEditorModal: React.FC<DocxEditorModalProps> = ({
             selector: containerRef.current,
             document: blob,
             documentMode: 'editing',
+            telemetry: { enabled: false }, // 제작사로 가는 사용 통계 전송을 끈다 (사용자 결정, 2026-12-29)
           });
           superdocRef.current = superdoc;
           superdoc.on('ready', () => setIsLoading(false));
