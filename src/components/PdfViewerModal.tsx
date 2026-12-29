@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { X, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Download, RotateCw, Edit3 } from 'lucide-react';
+import { X, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Download, Printer, RotateCw, Edit3 } from 'lucide-react';
 import { loadPdfDocument, renderPdfPageToCanvas } from '../utils/pdfViewer';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
+import { printPdfAttachment, printErrorMessage } from '../utils/printAttachment';
 import { useFloatingWindow } from './useFloatingWindow';
 import { useWheelPageNavigation } from '../hooks/useWheelPageNavigation';
 import { PageThumbnailSidebar, PdfPageThumb } from './PageThumbnailSidebar';
@@ -31,6 +32,23 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
   const [rotation, setRotation] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [renderError, setRenderError] = useState<string | null>(null);
+
+  // 메모는 빼고 이 문서만 인쇄
+  const [isPrinting, setIsPrinting] = useState<boolean>(false);
+  const handlePrintRef = useRef<((host?: Document) => void) | null>(null);
+  const handlePrint = async (host?: Document) => {
+    if (isPrinting || isLoading) return;
+    setIsPrinting(true);
+    try {
+      await printPdfAttachment(data, title, host);
+    } catch (err) {
+      console.error('PDF 인쇄 실패:', err);
+      alert(printErrorMessage(err));
+    } finally {
+      setIsPrinting(false);
+    }
+  };
+  handlePrintRef.current = handlePrint;
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -264,6 +282,11 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();
+      } else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyP') {
+        // Ctrl+P: 웹 화면 대신 이 문서만 인쇄
+        e.preventDefault();
+        e.stopPropagation();
+        handlePrintRef.current?.();
       } else if (e.key === 'ArrowLeft') {
         setCurrentPage((prev) => Math.max(1, prev - 1));
       } else if (e.key === 'ArrowRight') {
@@ -391,7 +414,7 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
             title="90도 회전 (가로 문서를 세로로 눕혀서 보기)"
           >
             <RotateCw size={13} className="sm:w-3.5 sm:h-3.5" />
-            <span className="text-[10px] font-bold">{rotation ? `${rotation}°` : '회전'}</span>
+            <span className={`text-[10px] font-bold ${rotation ? '' : 'hidden sm:inline'}`}>{rotation ? `${rotation}°` : '회전'}</span>
           </button>
         </div>
 
@@ -408,6 +431,17 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
               <span className="hidden sm:inline">주석/서명</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={(e) => handlePrint(e.currentTarget.ownerDocument)}
+            disabled={isPrinting || isLoading}
+            className="flex items-center gap-1 p-1.5 sm:px-2.5 sm:py-1.5 bg-slate-800 hover:bg-slate-750 text-slate-200 rounded-lg text-xs font-semibold border border-slate-700 transition-all active:scale-95 disabled:opacity-50"
+            title="이 PDF만 인쇄합니다 (단축키: Ctrl+P)"
+          >
+            <Printer size={14} />
+            <span className="hidden md:inline">인쇄</span>
+          </button>
 
           <button
             type="button"

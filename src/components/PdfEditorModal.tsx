@@ -3,6 +3,7 @@ import {
   X, 
   Save, 
   Download, 
+  Printer,
   ChevronLeft, 
   ChevronRight, 
   PenTool, 
@@ -26,6 +27,7 @@ import { PDFDocument } from 'pdf-lib';
 import { loadPdfDocument, renderPdfPageToCanvas, invalidatePdfCache } from '../utils/pdfViewer';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { ColorEditModal } from './ColorEditModal';
+import { printPdfAttachment, printErrorMessage } from '../utils/printAttachment';
 import { useFloatingWindow } from './useFloatingWindow';
 import { useWheelPageNavigation } from '../hooks/useWheelPageNavigation';
 import { PageThumbnailSidebar, PdfPageThumb } from './PageThumbnailSidebar';
@@ -132,6 +134,8 @@ export const PdfEditorModal: React.FC<PdfEditorModalProps> = ({
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const floating = useFloatingWindow({ id: 'pdf-editor', defaultWidth: 940, defaultHeight: 840 });
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [isPrinting, setIsPrinting] = useState<boolean>(false);
+  const handlePrintRef = useRef<((host?: Document) => void) | null>(null);
   const [saveSuccess, setSaveSuccess] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -1389,6 +1393,21 @@ export const PdfEditorModal: React.FC<PdfEditorModalProps> = ({
     }
   };
 
+  // 메모는 빼고 이 PDF만 인쇄 (저장하지 않은 주석·서명 포함, 저장은 하지 않음)
+  const handlePrint = async (host?: Document) => {
+    if (isPrinting || isLoading) return;
+    setIsPrinting(true);
+    try {
+      await printPdfAttachment(hasChanges ? await generateAnnotatedPdfBytes() : currentPdfData, title, host);
+    } catch (err) {
+      console.error('PDF 인쇄 실패:', err);
+      alert(printErrorMessage(err));
+    } finally {
+      setIsPrinting(false);
+    }
+  };
+  handlePrintRef.current = handlePrint;
+
   // 수정된 PDF 바로 다운로드
   const handleDownload = async () => {
     try {
@@ -1420,6 +1439,12 @@ export const PdfEditorModal: React.FC<PdfEditorModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyP') {
+        // Ctrl+P: 웹 화면 대신 이 문서만 인쇄
+        e.preventDefault();
+        e.stopPropagation();
+        handlePrintRef.current?.();
+      }
       if (e.key === 'Escape') {
         const active = document.activeElement;
         if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
@@ -1458,10 +1483,10 @@ export const PdfEditorModal: React.FC<PdfEditorModalProps> = ({
         {/* 상단 툴바: 제목, 도구 선택, 저장 및 닫기 */}
         <div 
           {...floating.headerProps}
-          className="flex items-center justify-between px-3 py-2 bg-slate-900 border-b border-slate-800 gap-2 shrink-0 overflow-hidden"
+          className="flex flex-wrap xl:flex-nowrap items-center justify-between px-3 py-2 bg-slate-900 border-b border-slate-800 gap-2 shrink-0 overflow-hidden"
         >
         <div className="flex items-center gap-2 shrink-0">
-          <span className="text-emerald-400 font-bold text-xs sm:text-sm">✏️ PDF 주석/서명</span>
+          <span className="text-emerald-400 font-bold text-xs sm:text-sm">✏️<span className="hidden sm:inline"> PDF 주석/서명</span></span>
           <span className="text-xs sm:text-sm font-semibold truncate text-slate-200 max-w-[100px] sm:max-w-[160px]" title={title}>
             {title}
           </span>
@@ -1472,8 +1497,8 @@ export const PdfEditorModal: React.FC<PdfEditorModalProps> = ({
           )}
         </div>
 
-        {/* 중앙: 주석 도구 팔레트 (너비 부족 시 내부 가로 스크롤) */}
-        <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800 overflow-x-auto min-w-0 max-w-fit scrollbar-thin">
+        {/* 중앙: 주석 도구 팔레트 (너비 부족 시 내부 가로 스크롤, 창이 좁으면 둘째 줄) */}
+        <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800 overflow-x-auto min-w-0 order-last xl:order-none max-xl:w-full xl:max-w-fit whitespace-nowrap [&>button]:shrink-0 scrollbar-thin">
           {/* 손/이동 툴 */}
           <button
             type="button"
@@ -1600,7 +1625,7 @@ export const PdfEditorModal: React.FC<PdfEditorModalProps> = ({
             className="flex items-center gap-1 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold transition-all shadow-md active:scale-95 disabled:opacity-50 cursor-pointer"
           >
             {isSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
-            <span>저장 및 반영</span>
+            <span>저장<span className="hidden sm:inline"> 및 반영</span></span>
           </button>
 
           {originalData && onRestoreOriginal && (
@@ -1610,9 +1635,20 @@ export const PdfEditorModal: React.FC<PdfEditorModalProps> = ({
               className="flex items-center gap-1 px-2.5 py-1.5 bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 rounded-lg text-xs font-semibold border border-amber-500/30 transition-all active:scale-95 cursor-pointer"
               title="저장한 주석을 버리고 처음 원본 PDF로 되돌리기"
             >
-              <span>원본으로 되돌리기</span>
+              <span>원본<span className="hidden sm:inline">으로 되돌리기</span></span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={(e) => handlePrint(e.currentTarget.ownerDocument)}
+            disabled={isPrinting || isLoading}
+            className="flex items-center gap-1 px-2.5 py-1.5 bg-slate-800 hover:bg-slate-750 text-slate-200 rounded-lg text-xs font-semibold border border-slate-700 transition-all active:scale-95 cursor-pointer disabled:opacity-50"
+            title="지금 편집 중인 PDF만 인쇄합니다. 저장하지 않은 주석도 나옵니다 (단축키: Ctrl+P)"
+          >
+            <Printer size={14} />
+            <span className="hidden sm:inline">인쇄</span>
+          </button>
 
           <button
             type="button"
@@ -1621,7 +1657,7 @@ export const PdfEditorModal: React.FC<PdfEditorModalProps> = ({
             title="수정된 PDF 다운로드"
           >
             <Download size={14} />
-            <span className="hidden sm:inline">다운로드</span>
+            <span className="hidden 2xl:inline">다운로드</span>
           </button>
 
           {floating.toggleFloatingButton}

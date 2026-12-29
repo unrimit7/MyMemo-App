@@ -4,7 +4,7 @@ import { describe, it, expect } from 'vitest';
 import ExcelJS from 'exceljs';
 import { parseExcelWorkbookWithStyles } from '../src/utils/excelViewer';
 import { buildSheetPrintPages, evenSideMargins, hasUnevenSideMargins, headerFooterText, paginate, parsePrintAreas } from '../src/utils/excelPrint';
-import { withBundledFont } from '../src/utils/printAttachment';
+import { placeOnPaper, withBundledFont } from '../src/utils/printAttachment';
 
 async function pagesOf(make: (ws: ExcelJS.Worksheet) => void) {
   const wb = new ExcelJS.Workbook();
@@ -72,6 +72,17 @@ describe('엑셀 첨부 인쇄', () => {
 
   it('빈 시트는 쪽이 없다', async () => {
     expect(await pagesOf(() => {})).toEqual([]);
+  });
+});
+
+describe('PDF 쪽을 종이에 놓기', () => {
+  it('A4·Letter는 그대로, 발표 자료 크기는 A4 가운데, 큰 도면은 A4에 맞춰 줄인다', () => {
+    expect(placeOnPaper(209.9, 297.04)).toEqual({ paper: [210, 297], left: 0, top: 0, width: 210, height: 297 });
+    expect(placeOnPaper(279.4, 215.9).paper).toEqual([279.4, 215.9]);
+    expect(placeOnPaper(254, 190.5)).toEqual({ paper: [297, 210], left: 21.5, top: 9.75, width: 254, height: 190.5 });
+    const big = placeOnPaper(841, 594);
+    expect(big.width).toBeCloseTo(297);
+    expect(big.height).toBeLessThan(210);
   });
 });
 

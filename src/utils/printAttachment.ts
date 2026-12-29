@@ -1,8 +1,9 @@
-// 메모 전체가 아니라 첨부된 엑셀·한글 파일 하나만 인쇄한다. 엑셀·한셀·한글이 없는 PC에서도 브라우저만으로 끝나게 한다.
+// 메모 전체가 아니라 첨부된 엑셀·한글·PDF 파일 하나만 인쇄한다. 엑셀·한셀·한글이 없는 PC에서도 브라우저만으로 끝나게 한다.
 import { buildSheetPrintPages, evenSideMargins, hasUnevenSideMargins, type PrintPage } from './excelPrint';
 import { parseExcelWorkbookWithStyles, type SheetPrintSetup } from './excelViewer';
 import { detectExcelUnsupportedFeatures } from './excelLossDetector';
 import { getSvgViewBoxSize, loadHwpDocument, scopeSvgIds } from './hwpViewer';
+import { invalidatePdfCache, loadPdfDocument } from './pdfViewer';
 
 const MANY_PAGES = 200;
 
@@ -83,9 +84,9 @@ function fitText(doc: Document) {
 }
 
 /** 쪽들을 숨긴 프레임에 넣고 브라우저 인쇄 창을 연다. host는 버튼을 누른 창의 문서 (독립 새 창이면 그 창에서 인쇄 창이 뜬다) */
-async function printPages(pages: PrintPage[], title: string, host: Document): Promise<void> {
+async function printPages(pages: PrintPage[], title: string, host: Document, onDone?: () => void, confirmed = false): Promise<void> {
   if (pages.length === 0) throw new Error('인쇄할 내용이 없습니다.');
-  if (pages.length > MANY_PAGES && !(host.defaultView || window).confirm(`모두 ${pages.length}쪽입니다. 인쇄할까요?`)) return;
+  if (!confirmed && pages.length > MANY_PAGES && !(host.defaultView || window).confirm(`모두 ${pages.length}쪽입니다. 인쇄할까요?`)) return;
   host.getElementById('mymemo-print-frame')?.remove();
   const frame = host.createElement('iframe');
   frame.id = 'mymemo-print-frame';
@@ -108,7 +109,10 @@ async function printPages(pages: PrintPage[], title: string, host: Document): Pr
     new Promise((resolve) => setTimeout(resolve, 10000)),
   ]);
   fitText(doc);
-  win.addEventListener('afterprint', () => setTimeout(() => frame.remove(), 1000));
+  win.addEventListener('afterprint', () => setTimeout(() => {
+    frame.remove();
+    onDone?.();
+  }, 1000));
   win.focus();
   win.print();
 }
@@ -166,14 +170,75 @@ export async function printExcelAttachment(data: string, title: string, sheetNam
   await printPages(buildSheetPrintPages(parsed, sheet, title), title.replace(/\.[^.]+$/, ''), host);
 }
 
+/** 1mm 안쪽으로 어긋난 쪽 크기를 프린터가 알아보는 표준 용지로 맞춘다. 표준 용지가 아니면 null */
+export function standardPaper(w: number, h: number): [number, number] | null {
+  for (const [a, b] of [[210, 297], [297, 420], [148, 210], [257, 364], [182, 257], [215.9, 279.4], [215.9, 355.6]]) {
+    if (Math.abs(Math.min(w, h) - a) < 1 && Math.abs(Math.max(w, h) - b) < 1) return w < h ? [a, b] : [b, a];
+  }
+  return null;
+}
+
+/** 쪽 그림을 놓을 자리(mm). 발표 자료처럼 표준 용지가 아닌 쪽은 A4 가운데에 놓고, 종이보다 크면 줄인다 */
+export function placeOnPaper(w: number, h: number): { paper: [number, number]; left: number; top: number; width: number; height: number } {
+  const same = standardPaper(w, h);
+  if (same) return { paper: same, left: 0, top: 0, width: same[0], height: same[1] };
+  const paper: [number, number] = w > h ? [297, 210] : [210, 297];
+  const scale = Math.min(1, paper[0] / w, paper[1] / h);
+  const [width, height] = [w * scale, h * scale];
+  return { paper, left: (paper[0] - width) / 2, top: (paper[1] - height) / 2, width, height };
+}
+
+const PDF_PRINT_DPI = 200;
+let pdfPrintSerial = 0;
+
+/** PDF의 모든 쪽을 인쇄용 그림으로 그려 인쇄한다. source는 첨부 데이터 주소 또는 편집기가 만든 PDF 바이트 */
+export async function printPdfAttachment(source: string | Uint8Array, title: string, host: Document = document): Promise<void> {
+  const urls: string[] = [];
+  const keep = (blob: Blob) => { const url = URL.createObjectURL(blob); urls.push(url); return url; };
+  const release = () => urls.forEach((url) => URL.revokeObjectURL(url));
+  // 화면에 떠 있는 문서와 섞이지 않게 인쇄용으로 따로 열고, 끝나면 바로 닫는다
+  const key = `print-${++pdfPrintSerial}`;
+  try {
+    const doc = await loadPdfDocument(typeof source === 'string' ? source : keep(new Blob([source as any], { type: 'application/pdf' })), key);
+    if (doc.numPages > MANY_PAGES && !(host.defaultView || window).confirm(`모두 ${doc.numPages}쪽입니다. 인쇄할까요?`)) return release();
+    const pages: PrintPage[] = [];
+    const canvas = document.createElement('canvas');
+    for (let p = 1; p <= doc.numPages; p++) {
+      const page = await doc.getPage(p);
+      const size = page.getViewport({ scale: 1 });
+      const spot = placeOnPaper((size.width * 25.4) / 72, (size.height * 25.4) / 72);
+      // 도면처럼 아주 큰 쪽도 브라우저의 캔버스 한도를 넘지 않게 한다
+      const dots = Math.min(((spot.width / 25.4) * PDF_PRINT_DPI) / size.width, 4096 / Math.max(size.width, size.height));
+      const viewport = page.getViewport({ scale: dots });
+      canvas.width = Math.round(viewport.width);
+      canvas.height = Math.round(viewport.height);
+      const ctx = canvas.getContext('2d')!;
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport, intent: 'print' } as any).promise;
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.93));
+      if (!blob) throw new Error(`${p}쪽을 그리지 못했습니다.`);
+      page.cleanup();
+      pages.push({
+        widthMm: spot.paper[0],
+        heightMm: spot.paper[1],
+        html: `<img src="${keep(blob)}" alt="" style="position:absolute;left:${spot.left}mm;top:${spot.top}mm;width:${spot.width}mm;height:${spot.height}mm">`,
+      });
+    }
+    canvas.width = canvas.height = 0;
+    await printPages(pages, title.replace(/\.[^.]+$/, ''), host, release, true);
+  } catch (err) {
+    release();
+    throw err;
+  } finally {
+    invalidatePdfCache(key);
+  }
+}
+
 function svgPage(svg: string): PrintPage {
   const size = getSvgViewBoxSize(svg) || { width: 793.7, height: 1122.5 };
   const mm = (px: number) => Math.round((px * 25.4 * 10) / 96) / 10;
-  let [w, h] = [mm(size.width), mm(size.height)];
-  // 편집기는 쪽 크기를 1mm 안쪽으로 반올림해 준다. 프린터가 표준 용지로 알아보게 맞춘다
-  for (const [a, b] of [[210, 297], [297, 420], [148, 210], [257, 364], [182, 257], [215.9, 279.4], [215.9, 355.6]]) {
-    if (Math.abs(Math.min(w, h) - a) < 1 && Math.abs(Math.max(w, h) - b) < 1) [w, h] = w < h ? [a, b] : [b, a];
-  }
+  const [w, h] = standardPaper(mm(size.width), mm(size.height)) || [mm(size.width), mm(size.height)];
   return { widthMm: w, heightMm: h, html: scopeSvgIds(svg) };
 }
 
@@ -193,6 +258,7 @@ export async function printHwpAttachment(data: string, title: string, attId?: st
 /** 메모 카드의 [인쇄] 버튼. 엑셀은 카드에서 보고 있는 시트를 인쇄한다 */
 export async function printFromCard(kind: string, data: string, title: string, attId: string, button: HTMLElement): Promise<void> {
   const host = button.ownerDocument;
+  if (kind === 'pdf') return printPdfAttachment(data, title, host);
   if (kind === 'hwp') return printHwpAttachment(data, title, attId, host);
   const pill = button.closest('.excel-inline-viewer')?.querySelector('.excel-sheet-pill[data-active="true"]');
   return printExcelAttachment(data, title, pill?.getAttribute('data-sheet-name') || undefined, host);

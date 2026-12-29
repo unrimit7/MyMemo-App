@@ -7,6 +7,8 @@ import { ExcelEditorModal } from './components/ExcelEditorModal';
 import { ExcelViewerModal } from './components/ExcelViewerModal';
 import { DocxEditorModal } from './components/DocxEditorModal';
 import { HwpEditorModal } from './components/HwpEditorModal';
+import { PdfViewerModal } from './components/PdfViewerModal';
+import { PdfEditorModal } from './components/PdfEditorModal';
 import { HwpViewerModal } from './components/HwpViewerModal';
 import { NoteEditor } from './components/NoteEditor';
 import { FloatingNoteWindow } from './components/FloatingNoteWindow';
@@ -38,7 +40,7 @@ export function TestApp() {
   const [title, setTitle] = useState<string>('Test Presentation');
   const [attId, setAttId] = useState<string>('test_att_1');
   const [mode, setMode] = useState<
-    'viewer' | 'editor' | 'excel' | 'excel-viewer' | 'inline-card' | 'popout' | 'docx' | 'hwp-viewer' | 'hwp-editor'
+    'viewer' | 'editor' | 'excel' | 'excel-viewer' | 'inline-card' | 'popout' | 'docx' | 'hwp-viewer' | 'hwp-editor' | 'pdf-viewer' | 'pdf-editor'
   >('viewer');
   const [isOpen, setIsOpen] = useState<boolean>(false);
   const [renderKey, setRenderKey] = useState<number>(0);
@@ -151,6 +153,16 @@ export function TestApp() {
       setIsOpen(true);
     };
 
+    (window as any).__loadPdf = async (dataUrl: string, pdfTitle: string, pdfMode: 'viewer' | 'editor' = 'viewer') => {
+      setIsOpen(false);
+      await new Promise(r => setTimeout(r, 30));
+      setData(dataUrl);
+      setTitle(pdfTitle);
+      setMode(pdfMode === 'editor' ? 'pdf-editor' : 'pdf-viewer');
+      setRenderKey(k => k + 1);
+      setIsOpen(true);
+    };
+
     window.__loadHwp = async (dataUrl: string, hwpTitle: string, hwpMode: 'viewer' | 'editor' = 'viewer', newAttId?: string) => {
       setIsOpen(false);
       await new Promise(r => setTimeout(r, 30));
@@ -258,6 +270,18 @@ export function TestApp() {
             initialPopout={false}
           />
         </div>
+      ) : mode === 'pdf-viewer' ? (
+        <PdfViewerModal key={renderKey} isOpen={isOpen} onClose={() => setIsOpen(false)} data={data} title={title} />
+      ) : mode === 'pdf-editor' ? (
+        <PdfEditorModal
+          key={renderKey}
+          isOpen={isOpen}
+          onClose={() => setIsOpen(false)}
+          data={data}
+          title={title}
+          attId={attId}
+          onSave={(updated: string) => { (window as any).__SAVED_PDF__ = updated; }}
+        />
       ) : mode === 'hwp-viewer' ? (
         <HwpViewerModal
           key={renderKey}

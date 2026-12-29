@@ -36,6 +36,7 @@ const CARD_SELECTORS: { sel: string; kind: CardKind; action: CardActionType }[] 
   { sel: '.hwp-btn-fullscreen', kind: 'hwp', action: 'fullscreen' },
   { sel: '.hwp-svg-container', kind: 'hwp', action: 'fullscreen' },
   { sel: '.pdf-btn-edit', kind: 'pdf', action: 'edit' },
+  { sel: '.pdf-btn-print', kind: 'pdf', action: 'print' },
   { sel: '.pdf-btn-import', kind: 'pdf', action: 'import' },
   { sel: '.pdf-btn-fullscreen', kind: 'pdf', action: 'fullscreen' },
   { sel: 'canvas.pdf-canvas', kind: 'pdf', action: 'fullscreen' },

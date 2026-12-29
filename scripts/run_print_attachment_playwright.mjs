@@ -5,6 +5,7 @@ import { createServer } from 'vite';
 import ExcelJS from 'exceljs';
 import fs from 'fs';
 import path from 'path';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
 
 const [, , outDir, ...extra] = process.argv;
 const chrome = process.env.CHROME_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
@@ -46,6 +47,17 @@ try {
         title: document.title,
         text: document.body.textContent,
         pages: pages.length,
+        // PDF 쪽 그림: 빨간 점(시험용 주석)과 글자(검은 점)가 실제로 그려졌는지 센다
+        inks: [...document.images].filter((i) => i.src.startsWith('blob:')).map((i) => {
+          const c = document.createElement('canvas');
+          c.width = i.naturalWidth; c.height = i.naturalHeight;
+          const x = c.getContext('2d');
+          x.drawImage(i, 0, 0);
+          const d = x.getImageData(0, 0, c.width, c.height).data;
+          let red = 0; let dark = 0;
+          for (let k = 0; k < d.length; k += 4) { if (d[k] > 180 && d[k + 1] < 90 && d[k + 2] < 90) red++; else if (d[k] < 90 && d[k + 1] < 90 && d[k + 2] < 90) dark++; }
+          return { w: c.width, h: c.height, red, dark };
+        }),
         sizes: pages.map((p) => [Math.round(p.offsetWidth), Math.round(p.offsetHeight)]),
         fonts: [...document.fonts].filter((f) => f.status === 'loaded').map((f) => `${f.family} ${f.weight}`),
       });
@@ -179,12 +191,61 @@ try {
     assert(job.pages === 3, '한글 편집기 안에서 Ctrl+P도 같은 인쇄');
   }
 
+  console.log('PDF');
+  const pdfDoc = await PDFDocument.create();
+  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  for (const size of [[595.28, 841.89], [841.89, 595.28], [720, 540]]) pdfDoc.addPage(size).drawText('PRINT TEST', { x: 60, y: 400, size: 40, font });
+  const pdf = `data:application/pdf;base64,${Buffer.from(await pdfDoc.save()).toString('base64')}`;
+  const A4 = '[[794,1123],[1123,794],[1123,794]]';
+  await page.evaluate((u) => window.__loadPdf(u, '문서.pdf', 'viewer'), pdf);
+  await page.locator('button', { hasText: /^인쇄$/ }).and(page.locator(':enabled')).waitFor({ timeout: 20000 });
+  job = await printed('PDF_보기', clickPrint);
+  assert(JSON.stringify(job.sizes) === A4 && job.title === '문서', `세로·가로·발표 자료 쪽이 A4로 (${JSON.stringify(job.sizes)})`);
+  assert(job.inks.length === 3 && job.inks.every((i) => i.dark > 500), `모든 쪽에 글자가 그려짐 (${job.inks.map((i) => `${i.w}x${i.h}`).join(', ')})`);
+  // 실제로는 인쇄 창이 닫히면 앱이 인쇄용 프레임을 치우고 초점이 돌아온다
+  await page.evaluate(() => document.getElementById('mymemo-print-frame')?.remove());
+  job = await printed('PDF_CtrlP', () => page.keyboard.press('Control+p'));
+  assert(job.pages === 3, 'PDF 보기에서 Ctrl+P도 같은 인쇄');
+  await page.evaluate((u) => { window.__SAVED_PDF__ = undefined; return window.__loadPdf(u, '문서.pdf', 'editor'); }, pdf);
+  await page.locator('button', { hasText: /^인쇄$/ }).and(page.locator(':enabled')).waitFor({ timeout: 20000 });
+  await page.waitForTimeout(1200);
+  await page.locator('button[title^="펜 드로잉"]').first().click();
+  const spot = await page.evaluate(() => { const r = [...document.querySelectorAll('canvas')].sort((a, b) => b.width * b.height - a.width * a.height)[0].getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width }; });
+  await page.mouse.move(spot.x + spot.w * 0.3, 420);
+  await page.mouse.down();
+  await page.mouse.move(spot.x + spot.w * 0.7, 520, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  const before = job.inks[0];
+  job = await printed('PDF_편집기', clickPrint);
+  if (outDir) await page.screenshot({ path: path.join(outDir, 'PDF_편집기.png') });
+  assert(job.inks[0].red + job.inks[0].dark > before.red + before.dark + 500, '저장하지 않은 펜 주석이 인쇄됨');
+  assert(!(await page.evaluate(() => window.__SAVED_PDF__)), 'PDF도 인쇄만으로 저장되지는 않음');
+  assert(await page.evaluate((u) => {
+    const div = document.createElement('div');
+    div.innerHTML = window.__renderAttachmentsInHtml('<a href="attachment:att-z1">문서.pdf</a>', { 'att-z1': { id: 'att-z1', name: '문서.pdf', type: 'application/pdf', data: u } });
+    return !!div.querySelector('.pdf-btn-print[data-att-id="att-z1"]');
+  }, pdf), 'PDF 카드에 인쇄 버튼이 있음');
+
   for (const width of [800, 1000, 1280]) {
     await page.setViewportSize({ width, height: 900 });
     await page.evaluate((u) => window.__loadExcel(u, '표.xlsx', 'p4'), book);
     await page.waitForTimeout(700);
     const box = await page.locator('button[title="닫기 (Esc)"]').first().boundingBox();
     assert(box && box.x >= 0 && box.x + box.width <= width, `${width}px에서 닫기 버튼이 보임`);
+  }
+  for (const mode of ['viewer', 'editor']) {
+    await page.evaluate(([u, m]) => window.__loadPdf(u, '문서.pdf', m), [pdf, mode]);
+    for (const width of [390, 800, 1000, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.waitForTimeout(400);
+      const seen = await page.evaluate(() => ['.lucide-printer', '.lucide-x'].map((s) => [...document.querySelectorAll(`button ${s}`)].some((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.left >= 0 && r.right <= innerWidth && el.closest('button').contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      })));
+      if (outDir) await page.screenshot({ path: path.join(outDir, `PDF_${mode}_${width}.png`) });
+      assert(seen.every(Boolean), `PDF ${mode} ${width}px에서 인쇄와 닫기 버튼이 보임 (${seen})`);
+    }
   }
 
   for (const file of extra) {
